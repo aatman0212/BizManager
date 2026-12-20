@@ -729,3 +729,109 @@ test('security headers, CORS restrictions, and route input validation', async ()
     else process.env.RAZORPAY_KEY_SECRET = prevRzpSecret;
   }
 });
+
+test('Electronics account scoping: variant/color, IMEI intake, unlisted IMEI billing', async () => {
+  // Standard business must NOT have electronicsSerialMode
+  const genSignup = await req('POST', '/auth/signup', {
+    businessName: 'General Hardware',
+    ownerName: 'Gen Owner',
+    email: 'general@biz.test',
+    password: 'Password123!',
+    mobile: '9876511111'
+  });
+  assert.equal(genSignup.status, 201);
+  const genProfile = await req('GET', '/business/profile', null, genSignup.data.token);
+  assert.equal(genProfile.data.electronicsSerialMode, false);
+
+  // Smart Electronics account gets electronicsSerialMode: true
+  const elecSignup = await req('POST', '/auth/signup', {
+    businessName: 'Smart Electronics',
+    ownerName: 'Aatman',
+    email: 'smartelectronics1@gmail.com',
+    password: 'Password123!',
+    mobile: '7021724584'
+  });
+  assert.equal(elecSignup.status, 201);
+  const elecToken = elecSignup.data.token;
+  const elecProfile = await req('GET', '/business/profile', null, elecToken);
+  assert.equal(elecProfile.data.electronicsSerialMode, true);
+
+  // Create product with variant, color, and initial IMEI
+  const phoneProd = await req(
+    'POST',
+    '/products',
+    {
+      name: 'Samsung Galaxy S24',
+      variant: '8GB / 256GB',
+      color: 'Onyx Black',
+      serialNumbers: ['351111111111111'],
+      price: 75000,
+      quantity: 1
+    },
+    elecToken
+  );
+  assert.equal(phoneProd.status, 201);
+  assert.equal(phoneProd.data.variant, '8GB / 256GB');
+  assert.equal(phoneProd.data.color, 'Onyx Black');
+  assert.deepEqual(phoneProd.data.serialNumbers, ['351111111111111']);
+
+  // Select product and scan another IMEI -> increments quantity & stores IMEI
+  const intake = await req(
+    'POST',
+    `/products/${phoneProd.data.id}/serials`,
+    { serials: ['352222222222222', '351111111111111'] },
+    elecToken
+  );
+  assert.equal(intake.status, 200);
+  assert.equal(intake.data.added.length, 1);
+  assert.equal(intake.data.duplicates.length, 1);
+  assert.equal(intake.data.product.quantity, 2);
+  assert.deepEqual(intake.data.product.serialNumbers, ['351111111111111', '352222222222222']);
+
+  // Cashier under Smart Electronics can also bill an unlisted phone by scanning IMEI
+  const cashierCreate = await req(
+    'POST',
+    '/staff',
+    { name: 'Counter Cashier', email: 'cashier@smart.test', password: 'Password123!', role: 'CASHIER' },
+    elecToken
+  );
+  assert.equal(cashierCreate.status, 201);
+  const cashierLogin = await req('POST', '/auth/login', {
+    email: 'cashier@smart.test',
+    password: 'Password123!'
+  });
+  assert.equal(cashierLogin.status, 200);
+  const cashierToken = cashierLogin.data.token;
+
+  const billRes = await req(
+    'POST',
+    '/sales/invoice',
+    {
+      items: [
+        { productId: phoneProd.data.id, quantity: 1, imei: '351111111111111' },
+        {
+          productId: null,
+          productName: 'iPhone 15',
+          variant: '128GB',
+          color: 'Blue',
+          imei: '359988776655443',
+          unitPrice: 68000,
+          quantity: 1
+        }
+      ],
+      amountPaid: 143000,
+      paymentMethod: 'UPI'
+    },
+    cashierToken
+  );
+  assert.equal(billRes.status, 201);
+  assert.equal(billRes.data.items[0].imei, '351111111111111');
+  assert.equal(billRes.data.items[0].variant, '8GB / 256GB');
+  assert.equal(billRes.data.items[1].imei, '359988776655443');
+  assert.equal(billRes.data.items[1].color, 'Blue');
+
+  // Sold IMEI was removed from product stock
+  const updatedProd = await req('GET', `/products/${phoneProd.data.id}`, null, elecToken);
+  assert.equal(updatedProd.data.quantity, 1);
+  assert.deepEqual(updatedProd.data.serialNumbers, ['352222222222222']);
+});

@@ -26,6 +26,9 @@ import BarcodeScannerModal from '../components/BarcodeScannerModal';
 
 const emptyForm = {
   name: '',
+  variant: '',
+  color: '',
+  serialNumbers: [],
   sku: '',
   category: '',
   unit: 'pcs',
@@ -63,9 +66,19 @@ export default function Products() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [showScanner, setShowScanner] = useState(false);
+  const [scannerTarget, setScannerTarget] = useState('lookup'); // 'lookup' | 'form' | 'intake'
+  const [formSerialInput, setFormSerialInput] = useState('');
+  const [intakeModal, setIntakeModal] = useState({
+    isOpen: false,
+    productId: '',
+    serialInput: '',
+    serials: [],
+    saving: false
+  });
   const [labelModal, setLabelModal] = useState(null); // { product, qrUrl }
 
   const currency = businessProfile.currency || '₹';
+  const isElectronics = Boolean(businessProfile.electronicsSerialMode);
 
   const loadProductsAndLogs = async () => {
     setLoading(true);
@@ -147,7 +160,12 @@ export default function Products() {
         const matchesName = p.name.toLowerCase().includes(s);
         const matchesSku = p.sku && p.sku.toLowerCase().includes(s);
         const matchesCat = p.category && p.category.toLowerCase().includes(s);
-        return matchesName || matchesSku || matchesCat;
+        const matchesVariant = p.variant && p.variant.toLowerCase().includes(s);
+        const matchesColor = p.color && p.color.toLowerCase().includes(s);
+        const matchesSerial =
+          Array.isArray(p.serialNumbers) &&
+          p.serialNumbers.some((sn) => String(sn).toLowerCase().includes(s));
+        return matchesName || matchesSku || matchesCat || matchesVariant || matchesColor || matchesSerial;
       }
       return true;
     });
@@ -155,6 +173,7 @@ export default function Products() {
 
   const openAddForm = () => {
     setForm(emptyForm);
+    setFormSerialInput('');
     setEditingId(null);
     setShowForm(true);
   };
@@ -162,6 +181,9 @@ export default function Products() {
   const openEditForm = (prod) => {
     setForm({
       name: prod.name,
+      variant: prod.variant || '',
+      color: prod.color || '',
+      serialNumbers: Array.isArray(prod.serialNumbers) ? prod.serialNumbers : [],
       sku: prod.sku || '',
       category: prod.category || '',
       unit: prod.unit || 'pcs',
@@ -172,8 +194,42 @@ export default function Products() {
       batchNo: prod.batchNo || '',
       expiryDate: prod.expiryDate ? prod.expiryDate.slice(0, 10) : ''
     });
+    setFormSerialInput('');
     setEditingId(prod.id);
     setShowForm(true);
+  };
+
+  const addSerialToForm = (rawCode) => {
+    const code = String(rawCode || '').trim();
+    if (!code) return;
+    setForm((prev) => {
+      const existing = Array.isArray(prev.serialNumbers) ? prev.serialNumbers : [];
+      if (existing.some((s) => s.toLowerCase() === code.toLowerCase())) {
+        return prev;
+      }
+      const nextSerials = [...existing, code];
+      const prevQtyNum = Number(prev.quantity);
+      const shouldSyncQty = prev.quantity === '' || prevQtyNum === 0 || prevQtyNum === existing.length;
+      return {
+        ...prev,
+        serialNumbers: nextSerials,
+        quantity: shouldSyncQty ? String(nextSerials.length) : prev.quantity
+      };
+    });
+  };
+
+  const removeSerialFromForm = (idx) => {
+    setForm((prev) => {
+      const existing = Array.isArray(prev.serialNumbers) ? prev.serialNumbers : [];
+      const nextSerials = existing.filter((_, i) => i !== idx);
+      const prevQtyNum = Number(prev.quantity);
+      const shouldSyncQty = prevQtyNum === existing.length;
+      return {
+        ...prev,
+        serialNumbers: nextSerials,
+        quantity: shouldSyncQty ? String(nextSerials.length) : prev.quantity
+      };
+    });
   };
 
   const handleSubmit = async (e) => {
@@ -244,21 +300,75 @@ export default function Products() {
   };
 
   const handleInventoryScan = (rawCode) => {
-    const code = String(rawCode || '').trim().toLowerCase();
-    setSearch(rawCode.trim());
+    const code = String(rawCode || '').trim();
+    if (!code) return;
+
+    if (scannerTarget === 'form') {
+      addSerialToForm(code);
+      return;
+    }
+
+    if (scannerTarget === 'intake') {
+      setIntakeModal((prev) => {
+        if (prev.serials.some((s) => s.toLowerCase() === code.toLowerCase())) {
+          return prev;
+        }
+        return { ...prev, serials: [...prev.serials, code] };
+      });
+      return;
+    }
+
+    const lower = code.toLowerCase();
+    setSearch(code);
     setActiveTab('inventory');
     const matched = products.find(
       (p) =>
-        (p.sku && p.sku.trim().toLowerCase() === code) ||
-        (p.id && p.id.toLowerCase() === code)
+        (p.sku && p.sku.trim().toLowerCase() === lower) ||
+        (p.id && p.id.toLowerCase() === lower) ||
+        (Array.isArray(p.serialNumbers) && p.serialNumbers.some((sn) => String(sn).trim().toLowerCase() === lower))
     );
     if (matched) {
       setError('');
       setSuccessMsg(`Found "${matched.name}" (SKU: ${matched.sku || '-'}) — ${matched.quantity} ${matched.unit || 'pcs'} in stock.`);
       setTimeout(() => setSuccessMsg(''), 4000);
-    } else if (rawCode.trim()) {
+    } else {
       setSuccessMsg('');
-      setError(`No product matched code "${rawCode.trim()}" — filtered inventory list.`);
+      setError(`No product matched code "${code}" — filtered inventory list.`);
+    }
+  };
+
+  const handleOpenIntakeModal = () => {
+    setError('');
+    setIntakeModal({
+      isOpen: true,
+      productId: products[0]?.id || '',
+      serialInput: '',
+      serials: [],
+      saving: false
+    });
+  };
+
+  const handleSaveIntakeSerials = async (e) => {
+    e.preventDefault();
+    if (!intakeModal.productId || intakeModal.serials.length === 0) {
+      setError('Select a product and scan at least one IMEI / Serial number.');
+      return;
+    }
+    setIntakeModal((prev) => ({ ...prev, saving: true }));
+    setError('');
+    try {
+      const res = await api.post(`/products/${intakeModal.productId}/serials`, {
+        serials: intakeModal.serials
+      });
+      const addedCount = res.data?.added?.length || intakeModal.serials.length;
+      const prodName = res.data?.product?.name || 'Product';
+      setIntakeModal({ isOpen: false, productId: '', serialInput: '', serials: [], saving: false });
+      setSuccessMsg(`Added ${addedCount} IMEI/Serial unit(s) to "${prodName}".`);
+      loadProductsAndLogs();
+      setTimeout(() => setSuccessMsg(''), 4000);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to save scanned IMEI/Serial numbers.');
+      setIntakeModal((prev) => ({ ...prev, saving: false }));
     }
   };
 
@@ -270,10 +380,22 @@ export default function Products() {
           <h2>Stock & Inventory Management</h2>
           <p className="page-subtitle">Track real-time stock levels, receive low stock alerts, and manage product catalog</p>
         </div>
-        <div className="flex-align-gap">
-          <button type="button" className="btn btn-secondary" onClick={() => setShowScanner(true)}>
-            <ScanLine size={16} /> Scan SKU
+        <div className="header-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setScannerTarget('lookup');
+              setShowScanner(true);
+            }}
+          >
+            <ScanLine size={16} /> {isElectronics ? 'Scan IMEI / SKU' : 'Scan SKU'}
           </button>
+          {isElectronics && canManageStock && (
+            <button type="button" className="btn btn-outline" onClick={handleOpenIntakeModal}>
+              <ScanLine size={16} /> Select Product &amp; Scan IMEI
+            </button>
+          )}
           {canManageStock && (
             <button className="btn btn-primary" onClick={openAddForm}>
               <Plus size={16} /> Add Product
@@ -453,12 +575,34 @@ export default function Products() {
                 <div className="form-group">
                   <label className="form-label">Product Name *</label>
                   <input
-                    placeholder="e.g. Wireless Mouse, Cotton T-Shirt"
+                    placeholder={isElectronics ? 'e.g. Samsung Galaxy S24, LG 4K TV' : 'e.g. Wireless Mouse, Cotton T-Shirt'}
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                     required
                   />
                 </div>
+
+                {isElectronics && (
+                  <>
+                    <div className="form-group">
+                      <label className="form-label">Variant / Spec (Optional)</label>
+                      <input
+                        placeholder="e.g. 8GB / 128GB, 55 inch 4K, 1.5 Ton"
+                        value={form.variant || ''}
+                        onChange={(e) => setForm({ ...form, variant: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label className="form-label">Color / Finish (Optional)</label>
+                      <input
+                        placeholder="e.g. Titanium Black, Silver, Blue"
+                        value={form.color || ''}
+                        onChange={(e) => setForm({ ...form, color: e.target.value })}
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="form-group">
                   <label className="form-label">SKU / Item Code</label>
@@ -557,6 +701,71 @@ export default function Products() {
                     onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
                   />
                 </div>
+
+                {isElectronics && (
+                  <div className="form-group full-width">
+                    <label className="form-label">IMEI / Serial Numbers in Stock ({(form.serialNumbers || []).length})</label>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <input
+                        type="text"
+                        placeholder="Scan or type IMEI / Serial No. and press Enter..."
+                        value={formSerialInput}
+                        onChange={(e) => setFormSerialInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && formSerialInput.trim()) {
+                            e.preventDefault();
+                            addSerialToForm(formSerialInput);
+                            setFormSerialInput('');
+                          }
+                        }}
+                        style={{ flex: '1 1 200px' }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => {
+                          if (formSerialInput.trim()) {
+                            addSerialToForm(formSerialInput);
+                            setFormSerialInput('');
+                          }
+                        }}
+                      >
+                        Add IMEI
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => {
+                          setScannerTarget('form');
+                          setShowScanner(true);
+                        }}
+                      >
+                        <ScanLine size={15} /> Scan IMEI
+                      </button>
+                    </div>
+                    {Array.isArray(form.serialNumbers) && form.serialNumbers.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                        {form.serialNumbers.map((sn, idx) => (
+                          <span
+                            key={`${sn}-${idx}`}
+                            className="sku-tag"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 8px' }}
+                          >
+                            {sn}
+                            <button
+                              type="button"
+                              onClick={() => removeSerialFromForm(idx)}
+                              style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, color: '#64748b', display: 'inline-flex' }}
+                              title="Remove IMEI"
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="form-actions mt-3">
@@ -604,6 +813,16 @@ export default function Products() {
                         <td>
                           <strong>{p.name}</strong>
                           <span className="unit-label muted"> ({p.unit || 'pcs'})</span>
+                          {isElectronics && (p.variant || p.color) && (
+                            <div className="customer-tag-note">
+                              {[p.variant, p.color].filter(Boolean).join(' • ')}
+                            </div>
+                          )}
+                          {isElectronics && Array.isArray(p.serialNumbers) && p.serialNumbers.length > 0 && (
+                            <div className="customer-tag-note" title={p.serialNumbers.join(', ')}>
+                              {p.serialNumbers.length} IMEI/SN tracked ({p.serialNumbers.slice(0, 2).join(', ')}{p.serialNumbers.length > 2 ? '...' : ''})
+                            </div>
+                          )}
                           {(p.batchNo || p.expiryDate) && (
                             <div className="customer-tag-note">
                               {p.batchNo ? `Batch: ${p.batchNo}` : ''}
@@ -859,13 +1078,158 @@ export default function Products() {
         </div>
       )}
 
+      {/* Select Product & Scan IMEI Modal (Electronics Mode Only) */}
+      {isElectronics && intakeModal.isOpen && (
+        <div className="modal-backdrop" onClick={() => setIntakeModal((prev) => ({ ...prev, isOpen: false }))}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="flex-align-gap">
+                <ScanLine size={18} className="text-primary" />
+                <h3>Select Product &amp; Scan IMEI / Serial</h3>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setIntakeModal((prev) => ({ ...prev, isOpen: false }))}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveIntakeSerials}>
+              <div className="modal-body">
+                <div className="form-group">
+                  <label className="form-label">Select Existing Product *</label>
+                  <select
+                    value={intakeModal.productId}
+                    onChange={(e) => setIntakeModal((prev) => ({ ...prev, productId: e.target.value }))}
+                    required
+                  >
+                    <option value="">-- Choose Product --</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}{p.variant || p.color ? ` (${[p.variant, p.color].filter(Boolean).join(', ')})` : ''} — Stock: {p.quantity}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Scan or Enter IMEI / Serial Numbers</label>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      placeholder="Scan with USB scanner or type IMEI + Enter..."
+                      value={intakeModal.serialInput}
+                      onChange={(e) => setIntakeModal((prev) => ({ ...prev, serialInput: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && intakeModal.serialInput.trim()) {
+                          e.preventDefault();
+                          const code = intakeModal.serialInput.trim();
+                          setIntakeModal((prev) => ({
+                            ...prev,
+                            serialInput: '',
+                            serials: prev.serials.some((s) => s.toLowerCase() === code.toLowerCase())
+                              ? prev.serials
+                              : [...prev.serials, code]
+                          }));
+                        }
+                      }}
+                      style={{ flex: '1 1 200px' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => {
+                        const code = intakeModal.serialInput.trim();
+                        if (!code) return;
+                        setIntakeModal((prev) => ({
+                          ...prev,
+                          serialInput: '',
+                          serials: prev.serials.some((s) => s.toLowerCase() === code.toLowerCase())
+                            ? prev.serials
+                            : [...prev.serials, code]
+                        }));
+                      }}
+                    >
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        setScannerTarget('intake');
+                        setShowScanner(true);
+                      }}
+                    >
+                      <ScanLine size={15} /> Open Camera
+                    </button>
+                  </div>
+                </div>
+
+                {intakeModal.serials.length > 0 && (
+                  <div>
+                    <div className="small-text muted mb-2">
+                      Ready to add <strong>{intakeModal.serials.length}</strong> unit(s):
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {intakeModal.serials.map((sn, idx) => (
+                        <span
+                          key={`${sn}-${idx}`}
+                          className="sku-tag"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 8px' }}
+                        >
+                          {sn}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setIntakeModal((prev) => ({
+                                ...prev,
+                                serials: prev.serials.filter((_, i) => i !== idx)
+                              }))
+                            }
+                            style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, color: '#64748b', display: 'inline-flex' }}
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setIntakeModal((prev) => ({ ...prev, isOpen: false }))}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={intakeModal.saving || !intakeModal.productId || intakeModal.serials.length === 0}
+                >
+                  <Check size={16} />
+                  {intakeModal.saving ? 'Saving...' : `Save IMEIs & Add Stock (+${intakeModal.serials.length})`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Inventory Camera / Image Barcode Scanner */}
       <BarcodeScannerModal
         isOpen={showScanner}
         onClose={() => setShowScanner(false)}
         onScan={handleInventoryScan}
-        title="Lookup Product by Barcode / QR"
-        closeOnScan
+        title={
+          scannerTarget === 'form' || scannerTarget === 'intake'
+            ? 'Scan Phone IMEI / Product Serial'
+            : 'Lookup Product by IMEI / Barcode / QR'
+        }
+        closeOnScan={scannerTarget === 'lookup'}
       />
     </div>
   );

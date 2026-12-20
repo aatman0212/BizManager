@@ -495,7 +495,17 @@ export default function InvoiceDetailModal({
                 {(invoice.items || []).map((item, index) => (
                   <tr key={index}>
                     <td>{index + 1}</td>
-                    <td><strong>{item.productName}</strong></td>
+                    <td>
+                      <strong>{item.productName}</strong>
+                      {(item.variant || item.color) && (
+                        <div className="small-text muted">{[item.variant, item.color].filter(Boolean).join(' • ')}</div>
+                      )}
+                      {item.imei && (
+                        <div className="small-text" style={{ fontFamily: 'monospace' }}>
+                          IMEI/SN: {item.imei}
+                        </div>
+                      )}
+                    </td>
                     <td><span className="sku-tag">{item.sku || '-'}</span></td>
                     <td className="text-center">{item.quantity}</td>
                     <td className="text-right">{formatCurrency(item.unitPrice, currency)}</td>

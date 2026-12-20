@@ -22,6 +22,21 @@ function actorFromReq(req) {
   };
 }
 
+function normalizeSerialNumbers(input) {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set();
+  const clean = [];
+  for (const raw of input) {
+    const val = String(raw || '').trim().slice(0, 64);
+    const key = val.toLowerCase();
+    if (val && !seen.has(key)) {
+      seen.add(key);
+      clean.push(val);
+    }
+  }
+  return clean;
+}
+
 // Helper to generate SKU if not provided
 function generateSKU(name, category) {
   const catCode = (category || 'GEN').substring(0, 3).toUpperCase();
@@ -46,7 +61,10 @@ router.get('/', (req, res) => {
       (p) =>
         p.name.toLowerCase().includes(s) ||
         (p.sku && p.sku.toLowerCase().includes(s)) ||
-        (p.category && p.category.toLowerCase().includes(s))
+        (p.category && p.category.toLowerCase().includes(s)) ||
+        (p.variant && p.variant.toLowerCase().includes(s)) ||
+        (p.color && p.color.toLowerCase().includes(s)) ||
+        (Array.isArray(p.serialNumbers) && p.serialNumbers.some((sn) => String(sn).toLowerCase().includes(s)))
     );
   }
 
@@ -103,13 +121,14 @@ router.get('/:id', (req, res) => {
 
 // POST /api/products (OWNER or MANAGER)
 router.post('/', requireRole('OWNER', 'MANAGER'), (req, res) => {
-  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold, batchNo, expiryDate } = req.body;
+  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold, batchNo, expiryDate, variant, color, serialNumbers } = req.body;
   if (typeof name !== 'string' || !name.trim() || price === undefined || quantity === undefined) {
     return res.status(400).json({ message: 'Name, price, and quantity are required.' });
   }
 
   const numPrice = Number(price);
-  const numQty = Number(quantity);
+  const cleanSerials = normalizeSerialNumbers(serialNumbers);
+  const numQty = quantity !== '' ? Number(quantity) : cleanSerials.length;
   const numCost = costPrice !== undefined && costPrice !== '' ? Number(costPrice) : 0;
   const numThreshold =
     lowStockThreshold !== undefined && lowStockThreshold !== '' ? Number(lowStockThreshold) : 5;
@@ -132,6 +151,9 @@ router.post('/', requireRole('OWNER', 'MANAGER'), (req, res) => {
     id: uuidv4(),
     businessId,
     name: name.trim().slice(0, 200),
+    variant: variant ? String(variant).trim().slice(0, 100) : '',
+    color: color ? String(color).trim().slice(0, 64) : '',
+    serialNumbers: cleanSerials,
     sku: sku ? String(sku).trim().toUpperCase().slice(0, 64) : generateSKU(name, category),
     category: category ? String(category).trim().slice(0, 100) : 'General',
     unit: unit ? String(unit).trim().slice(0, 24) : 'pcs',
@@ -173,7 +195,7 @@ router.put('/:id', requireRole('OWNER', 'MANAGER'), (req, res) => {
   const product = db.get('products').find({ id: req.params.id, businessId }).value();
   if (!product) return res.status(404).json({ message: 'Product not found.' });
 
-  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold, batchNo, expiryDate } = req.body;
+  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold, batchNo, expiryDate, variant, color, serialNumbers } = req.body;
 
   if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
     return res.status(400).json({ message: 'Product name must be a non-empty string.' });
@@ -220,6 +242,9 @@ router.put('/:id', requireRole('OWNER', 'MANAGER'), (req, res) => {
     .find({ id: req.params.id, businessId })
     .assign({
       name: name !== undefined ? name.trim().slice(0, 200) : product.name,
+      variant: variant !== undefined ? String(variant).trim().slice(0, 100) : (product.variant || ''),
+      color: color !== undefined ? String(color).trim().slice(0, 64) : (product.color || ''),
+      serialNumbers: serialNumbers !== undefined ? normalizeSerialNumbers(serialNumbers) : (product.serialNumbers || []),
       sku: sku !== undefined ? String(sku).trim().toUpperCase().slice(0, 64) : product.sku,
       category: category !== undefined ? String(category).trim().slice(0, 100) : product.category,
       unit: unit !== undefined ? String(unit).trim().slice(0, 24) : (product.unit || 'pcs'),
@@ -235,6 +260,69 @@ router.put('/:id', requireRole('OWNER', 'MANAGER'), (req, res) => {
   const updatedProduct = db.get('products').find({ id: req.params.id, businessId }).value();
   syncProduct(updatedProduct);
   res.json(updatedProduct);
+});
+
+// POST /api/products/:id/serials - scan/add IMEI or serial numbers to existing product and increment stock
+router.post('/:id/serials', requireRole('OWNER', 'MANAGER'), (req, res) => {
+  const businessId = req.user.businessId;
+  const product = db.get('products').find({ id: req.params.id, businessId }).value();
+  if (!product) return res.status(404).json({ message: 'Product not found.' });
+
+  const incoming = normalizeSerialNumbers(req.body?.serials || (req.body?.serial ? [req.body.serial] : []));
+  if (incoming.length === 0) {
+    return res.status(400).json({ message: 'Provide at least one valid IMEI or serial number.' });
+  }
+
+  const existingSerials = Array.isArray(product.serialNumbers) ? product.serialNumbers : [];
+  const existingSet = new Set(existingSerials.map((s) => String(s).trim().toLowerCase()));
+
+  const added = [];
+  const duplicates = [];
+  for (const sn of incoming) {
+    const key = sn.toLowerCase();
+    if (existingSet.has(key)) {
+      duplicates.push(sn);
+    } else {
+      existingSet.add(key);
+      added.push(sn);
+    }
+  }
+
+  if (added.length === 0) {
+    return res.status(400).json({ message: `All scanned IMEI/serial numbers are already in stock for "${product.name}".` });
+  }
+
+  const previousQuantity = Number(product.quantity || 0);
+  const newQuantity = previousQuantity + added.length;
+  const updatedSerials = [...existingSerials, ...added];
+
+  db.get('products')
+    .find({ id: req.params.id, businessId })
+    .assign({
+      serialNumbers: updatedSerials,
+      quantity: newQuantity
+    })
+    .write();
+
+  const stockLog = {
+    id: uuidv4(),
+    businessId,
+    productId: product.id,
+    productName: product.name,
+    type: 'RESTOCK',
+    quantity: added.length,
+    previousQuantity,
+    newQuantity,
+    reason: `Added ${added.length} IMEI/Serial(s): ${added.slice(0, 3).join(', ')}${added.length > 3 ? '...' : ''}`,
+    createdBy: actorFromReq(req),
+    date: new Date().toISOString()
+  };
+  db.get('stockLogs').push(stockLog).write();
+  syncStockLog(stockLog);
+
+  const updatedProduct = db.get('products').find({ id: req.params.id, businessId }).value();
+  syncProduct(updatedProduct);
+  res.json({ product: updatedProduct, added, duplicates });
 });
 
 // POST /api/products/:id/restock (OWNER or MANAGER)

@@ -5,6 +5,14 @@ const { requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
+function isElectronicsBusiness(business) {
+  if (!business) return false;
+  return (
+    business.electronicsSerialMode === true ||
+    String(business.email || '').trim().toLowerCase() === 'smartelectronics1@gmail.com'
+  );
+}
+
 // GET /api/business/profile - get current business details & settings
 router.get('/profile', (req, res) => {
   const businessId = req.user.businessId;
@@ -29,6 +37,7 @@ router.get('/profile', (req, res) => {
     thermalPrintWidth: safeData.thermalPrintWidth || '80mm',
     invoicePrefix: safeData.invoicePrefix || 'INV',
     invoiceNotes: safeData.invoiceNotes || 'Thank you for your business! Items once sold can be exchanged within 7 days.',
+    electronicsSerialMode: isElectronicsBusiness(business),
     // Hide third-party SMS credentials from non-owner staff
     smsConfig: isOwner
       ? safeData.smsConfig || {

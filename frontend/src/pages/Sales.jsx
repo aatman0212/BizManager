@@ -89,9 +89,20 @@ export default function Sales() {
   const [receiptPromptModal, setReceiptPromptModal] = useState({ isOpen: false, invoice: null });
   const [recordPaymentModal, setRecordPaymentModal] = useState({ isOpen: false, invoice: null });
   const [showScanner, setShowScanner] = useState(false);
+  const [scannerTarget, setScannerTarget] = useState({ type: 'pos' }); // { type: 'pos' } | { type: 'cartItem', index } | { type: 'unlisted' }
   const [scanStatus, setScanStatus] = useState(null);
+  const [unlistedModal, setUnlistedModal] = useState({
+    isOpen: false,
+    productName: '',
+    variant: '',
+    color: '',
+    imei: '',
+    unitPrice: '',
+    quantity: '1'
+  });
 
   const currency = businessProfile.currency || '₹';
+  const isElectronics = Boolean(businessProfile.electronicsSerialMode);
 
   // Load all master data
   const loadMasterData = async () => {
@@ -130,29 +141,67 @@ export default function Sales() {
   // Filtered products for POS catalog
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
+      const s = productSearch.trim().toLowerCase();
       const matchesCat = selectedCategory === 'All' || p.category === selectedCategory;
       const matchesSearch =
-        !productSearch ||
-        p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-        (p.sku && p.sku.toLowerCase().includes(productSearch.toLowerCase()));
+        !s ||
+        p.name.toLowerCase().includes(s) ||
+        (p.sku && p.sku.toLowerCase().includes(s)) ||
+        (p.variant && p.variant.toLowerCase().includes(s)) ||
+        (p.color && p.color.toLowerCase().includes(s)) ||
+        (Array.isArray(p.serialNumbers) && p.serialNumbers.some((sn) => String(sn).toLowerCase().includes(s)));
       return matchesCat && matchesSearch;
     });
   }, [products, selectedCategory, productSearch]);
 
   // Add Product to Cart
-  const handleAddToCart = (product) => {
+  const handleAddToCart = (product, scannedImei = '') => {
     if (product.quantity <= 0) {
       alert(`"${product.name}" is currently out of stock!`);
       return false;
     }
 
-    const existingIndex = cart.findIndex((item) => item.productId === product.id);
+    const totalInCartForProduct = cart
+      .filter((item) => item.productId === product.id)
+      .reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+
+    if (totalInCartForProduct >= product.quantity) {
+      alert(`Cannot add more than ${product.quantity} units (available stock).`);
+      return false;
+    }
+
+    const cleanImei = String(scannedImei || '').trim();
+    if (
+      cleanImei &&
+      cart.some((item) => item.imei && item.imei.trim().toLowerCase() === cleanImei.toLowerCase())
+    ) {
+      setScanStatus({ type: 'error', text: `IMEI / Serial "${cleanImei}" is already in the current bill.` });
+      setTimeout(() => setScanStatus(null), 3500);
+      return false;
+    }
+
+    if (cleanImei) {
+      setCart([
+        ...cart,
+        {
+          productId: product.id,
+          productName: product.name,
+          variant: product.variant || '',
+          color: product.color || '',
+          imei: cleanImei,
+          sku: product.sku || '',
+          unitPrice: Number(product.price),
+          quantity: 1,
+          maxStock: product.quantity,
+          discount: 0,
+          total: Number(product.price)
+        }
+      ]);
+      return true;
+    }
+
+    const existingIndex = cart.findIndex((item) => item.productId === product.id && !item.imei);
     if (existingIndex > -1) {
-      const currentQty = cart[existingIndex].quantity;
-      if (currentQty >= product.quantity) {
-        alert(`Cannot add more than ${product.quantity} units (available stock).`);
-        return false;
-      }
       const updated = [...cart];
       updated[existingIndex].quantity += 1;
       updated[existingIndex].total = updated[existingIndex].quantity * updated[existingIndex].unitPrice;
@@ -164,6 +213,9 @@ export default function Sales() {
         {
           productId: product.id,
           productName: product.name,
+          variant: product.variant || '',
+          color: product.color || '',
+          imei: '',
           sku: product.sku || '',
           unitPrice: Number(product.price),
           quantity: 1,
@@ -174,6 +226,48 @@ export default function Sales() {
       ]);
       return true;
     }
+  };
+
+  const handleUpdateCartImei = (index, nextImei) => {
+    setCart((prev) => prev.map((it, idx) => (idx === index ? { ...it, imei: nextImei } : it)));
+  };
+
+  const handleAddUnlistedItemSubmit = (e) => {
+    e.preventDefault();
+    const name = unlistedModal.productName.trim();
+    const price = Number(unlistedModal.unitPrice);
+    const qty = Math.max(1, Number(unlistedModal.quantity) || 1);
+    if (!name || !Number.isFinite(price) || price <= 0) {
+      alert('Enter product name and a valid selling price greater than 0.');
+      return;
+    }
+    setCart((prev) => [
+      ...prev,
+      {
+        productId: null,
+        productName: name,
+        variant: unlistedModal.variant.trim(),
+        color: unlistedModal.color.trim(),
+        imei: unlistedModal.imei.trim(),
+        sku: 'UNLISTED',
+        unitPrice: price,
+        quantity: qty,
+        maxStock: 9999,
+        discount: 0,
+        total: qty * price
+      }
+    ]);
+    setUnlistedModal({
+      isOpen: false,
+      productName: '',
+      variant: '',
+      color: '',
+      imei: '',
+      unitPrice: '',
+      quantity: '1'
+    });
+    setScanStatus({ type: 'success', text: `Added unlisted item "${name}" to bill.` });
+    setTimeout(() => setScanStatus(null), 3000);
   };
 
   const handleUpdateCartQty = (index, newQty) => {
@@ -210,10 +304,41 @@ export default function Sales() {
     }
   };
 
-  // Match scanned SKU / Barcode / QR value and add straight to POS cart
+  // Match scanned IMEI / Serial / SKU / Barcode and attach or open unlisted item entry
   const handleBarcodeScan = (rawCode) => {
-    const code = String(rawCode || '').trim().toLowerCase();
+    const trimmed = String(rawCode || '').trim();
+    const code = trimmed.toLowerCase();
     if (!code) return false;
+
+    if (scannerTarget?.type === 'cartItem' && Number.isInteger(scannerTarget.index)) {
+      handleUpdateCartImei(scannerTarget.index, trimmed);
+      setScanStatus({ type: 'success', text: `Attached IMEI/Serial "${trimmed}" to bill item.` });
+      setTimeout(() => setScanStatus(null), 3000);
+      return true;
+    }
+
+    if (scannerTarget?.type === 'unlisted') {
+      setUnlistedModal((prev) => ({ ...prev, imei: trimmed }));
+      return true;
+    }
+
+    // 1. Exact IMEI / Serial match inside existing electronics products
+    const serialMatch = products.find(
+      (p) =>
+        Array.isArray(p.serialNumbers) &&
+        p.serialNumbers.some((sn) => String(sn).trim().toLowerCase() === code)
+    );
+    if (serialMatch) {
+      const added = handleAddToCart(serialMatch, trimmed);
+      if (added) {
+        setScanStatus({ type: 'success', text: `Scanned IMEI/SN "${trimmed}" -> added "${serialMatch.name}".` });
+        setTimeout(() => setScanStatus(null), 3000);
+        return true;
+      }
+      return false;
+    }
+
+    // 2. Match by SKU / ID / Name
     const match = products.find(
       (p) =>
         (p.sku && p.sku.trim().toLowerCase() === code) ||
@@ -231,8 +356,25 @@ export default function Sales() {
       setTimeout(() => setScanStatus(null), 3500);
       return false;
     }
-    setProductSearch(rawCode.trim());
-    setScanStatus({ type: 'error', text: `No product matched code "${rawCode.trim()}" — filtered catalog.` });
+
+    // 3. For Electronics Store: allow adding scanned IMEI even if not in Products
+    if (isElectronics) {
+      setUnlistedModal({
+        isOpen: true,
+        productName: '',
+        variant: '',
+        color: '',
+        imei: trimmed,
+        unitPrice: '',
+        quantity: '1'
+      });
+      setScanStatus({ type: 'success', text: `IMEI/SN "${trimmed}" not in catalog — enter item details to add directly to bill.` });
+      setTimeout(() => setScanStatus(null), 4000);
+      return true;
+    }
+
+    setProductSearch(trimmed);
+    setScanStatus({ type: 'error', text: `No product matched code "${trimmed}" — filtered catalog.` });
     setTimeout(() => setScanStatus(null), 3500);
     return false;
   };
@@ -320,6 +462,9 @@ export default function Sales() {
       items: cart.map((item) => ({
         productId: item.productId,
         productName: item.productName,
+        variant: item.variant || '',
+        color: item.color || '',
+        imei: item.imei || '',
         sku: item.sku,
         quantity: item.quantity,
         unitPrice: item.unitPrice,
@@ -571,12 +716,12 @@ export default function Sales() {
 
             {/* Product Search & Category Filters */}
             <div className="pos-filter-bar">
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', width: '100%' }}>
-                <div className="search-wrap" style={{ flex: 1 }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', width: '100%', flexWrap: 'wrap' }}>
+                <div className="search-wrap" style={{ flex: '1 1 200px' }}>
                   <Search size={16} className="search-icon" />
                   <input
                     type="text"
-                    placeholder="Search or USB-scan SKU + Enter..."
+                    placeholder={isElectronics ? 'Search product, variant, or USB-scan IMEI/SN + Enter...' : 'Search or USB-scan SKU + Enter...'}
                     value={productSearch}
                     onChange={(e) => setProductSearch(e.target.value)}
                     onKeyDown={(e) => {
@@ -592,11 +737,34 @@ export default function Sales() {
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() => setShowScanner(true)}
-                  title="Open camera barcode / QR scanner"
+                  onClick={() => {
+                    setScannerTarget({ type: 'pos' });
+                    setShowScanner(true);
+                  }}
+                  title="Open camera barcode / IMEI / QR scanner"
                 >
-                  <ScanLine size={16} /> Scan
+                  <ScanLine size={16} /> {isElectronics ? 'Scan IMEI / SN' : 'Scan'}
                 </button>
+                {isElectronics && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() =>
+                      setUnlistedModal({
+                        isOpen: true,
+                        productName: '',
+                        variant: '',
+                        color: '',
+                        imei: '',
+                        unitPrice: '',
+                        quantity: '1'
+                      })
+                    }
+                    title="Add unlisted phone/appliance with IMEI or Serial straight to bill"
+                  >
+                    <Plus size={16} /> Unlisted IMEI
+                  </button>
+                )}
               </div>
 
               {scanStatus && (
@@ -644,6 +812,11 @@ export default function Sales() {
                       <div className="product-card-name" title={p.name}>
                         {p.name}
                       </div>
+                      {isElectronics && (p.variant || p.color) && (
+                        <div className="small-text muted" style={{ fontSize: '0.73rem' }}>
+                          {[p.variant, p.color].filter(Boolean).join(' • ')}
+                        </div>
+                      )}
                       <div className="product-card-sku">SKU: {p.sku || '-'}</div>
                       <div className="product-card-footer">
                         <span className="product-card-price">{formatCurrency(p.price, currency)}</span>
@@ -703,10 +876,45 @@ export default function Sales() {
                     </thead>
                     <tbody>
                       {cart.map((item, index) => (
-                        <tr key={item.productId || index}>
+                        <tr key={`${item.productId || 'unlisted'}-${index}`}>
                           <td className="cart-item-info">
                             <div className="cart-item-name">{item.productName}</div>
+                            {isElectronics && (item.variant || item.color) && (
+                              <div className="small-text muted" style={{ fontSize: '0.72rem' }}>
+                                {[item.variant, item.color].filter(Boolean).join(' • ')}
+                              </div>
+                            )}
                             <div className="cart-item-sku">{item.sku}</div>
+                            {isElectronics && (
+                              <div style={{ display: 'flex', gap: '4px', alignItems: 'center', marginTop: '4px' }}>
+                                <input
+                                  type="text"
+                                  placeholder="IMEI / Serial No."
+                                  value={item.imei || ''}
+                                  onChange={(e) => handleUpdateCartImei(index, e.target.value)}
+                                  style={{
+                                    width: '100%',
+                                    minWidth: '110px',
+                                    fontSize: '0.74rem',
+                                    padding: '3px 6px',
+                                    border: '1px solid var(--border)',
+                                    borderRadius: '5px'
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-small btn-outline"
+                                  style={{ padding: '3px 6px' }}
+                                  title="Scan IMEI / Serial for this item"
+                                  onClick={() => {
+                                    setScannerTarget({ type: 'cartItem', index });
+                                    setShowScanner(true);
+                                  }}
+                                >
+                                  <ScanLine size={12} />
+                                </button>
+                              </div>
+                            )}
                           </td>
                           <td>
                             <div className="qty-control">
@@ -740,8 +948,8 @@ export default function Sales() {
                               value={item.unitPrice}
                               onChange={(e) => handleUpdateCartPrice(index, e.target.value)}
                               className="cart-price-input"
-                              disabled={!canDeleteInvoice}
-                              title={canDeleteInvoice ? 'Edit unit price' : 'Catalog price locked for Cashiers'}
+                              disabled={!canDeleteInvoice && Boolean(item.productId)}
+                              title={canDeleteInvoice || !item.productId ? 'Edit unit price' : 'Catalog price locked for Cashiers'}
                             />
                           </td>
                           <td className="cart-item-total">{formatCurrency(item.total, currency)}</td>
@@ -1287,14 +1495,139 @@ export default function Sales() {
         }}
       />
 
+      {/* Add Unlisted IMEI / Serial Item Modal (Electronics Mode Only) */}
+      {isElectronics && unlistedModal.isOpen && (
+        <div className="modal-backdrop" onClick={() => setUnlistedModal((prev) => ({ ...prev, isOpen: false }))}>
+          <div className="modal-content small-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="flex-align-gap">
+                <ScanLine size={18} className="text-primary" />
+                <h3>Add Item by IMEI / Serial to Bill</h3>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setUnlistedModal((prev) => ({ ...prev, isOpen: false }))}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleAddUnlistedItemSubmit}>
+              <div className="modal-body">
+                <div className="form-group">
+                  <label className="form-label">IMEI / Serial Number *</label>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Scan or type IMEI / Serial No."
+                      value={unlistedModal.imei}
+                      onChange={(e) => setUnlistedModal((prev) => ({ ...prev, imei: e.target.value }))}
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => {
+                        setScannerTarget({ type: 'unlisted' });
+                        setShowScanner(true);
+                      }}
+                    >
+                      <ScanLine size={15} /> Scan
+                    </button>
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Product Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. iPhone 15, Samsung 43in TV, LG AC"
+                    value={unlistedModal.productName}
+                    onChange={(e) => setUnlistedModal((prev) => ({ ...prev, productName: e.target.value }))}
+                  />
+                </div>
+
+                <div className="form-grid">
+                  <div className="form-group">
+                    <label className="form-label">Variant / Spec</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 128GB, 4K UHD, 1.5 Ton"
+                      value={unlistedModal.variant}
+                      onChange={(e) => setUnlistedModal((prev) => ({ ...prev, variant: e.target.value }))}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Color</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Black, Blue"
+                      value={unlistedModal.color}
+                      onChange={(e) => setUnlistedModal((prev) => ({ ...prev, color: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-grid">
+                  <div className="form-group">
+                    <label className="form-label">Selling Price ({currency}) *</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="1"
+                      required
+                      placeholder="0.00"
+                      value={unlistedModal.unitPrice}
+                      onChange={(e) => setUnlistedModal((prev) => ({ ...prev, unitPrice: e.target.value }))}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Qty *</label>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={unlistedModal.quantity}
+                      onChange={(e) => setUnlistedModal((prev) => ({ ...prev, quantity: e.target.value }))}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setUnlistedModal((prev) => ({ ...prev, isOpen: false }))}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  <Plus size={16} /> Add to Bill
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Camera / Image Barcode & QR Scanner */}
       <BarcodeScannerModal
         isOpen={showScanner}
         onClose={() => setShowScanner(false)}
         onScan={handleBarcodeScan}
-        title="POS Barcode & QR Scanner"
+        title={
+          scannerTarget?.type === 'cartItem'
+            ? 'Scan IMEI / Serial for Bill Item'
+            : scannerTarget?.type === 'unlisted'
+            ? 'Scan Phone IMEI / Serial'
+            : isElectronics
+            ? 'POS IMEI / Serial & SKU Scanner'
+            : 'POS Barcode & QR Scanner'
+        }
         closeOnScan
-        allowContinuousToggle
+        allowContinuousToggle={scannerTarget?.type === 'pos'}
       />
     </div>
   );

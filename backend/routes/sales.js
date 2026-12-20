@@ -14,6 +14,14 @@ function actorFromReq(req) {
   };
 }
 
+function isElectronicsBusiness(business) {
+  if (!business) return false;
+  return (
+    business.electronicsSerialMode === true ||
+    String(business.email || '').trim().toLowerCase() === 'smartelectronics1@gmail.com'
+  );
+}
+
 // Helper to generate Invoice Number (e.g. INV-20260826-0001)
 function generateInvoiceNumber(businessId, prefix = 'INV') {
   const today = new Date();
@@ -59,7 +67,15 @@ router.get('/invoices', (req, res) => {
       inv =>
         (inv.invoiceNumber && inv.invoiceNumber.toLowerCase().includes(s)) ||
         (inv.customerName && inv.customerName.toLowerCase().includes(s)) ||
-        (inv.customerPhone && inv.customerPhone.includes(s))
+        (inv.customerPhone && inv.customerPhone.includes(s)) ||
+        (Array.isArray(inv.items) &&
+          inv.items.some(
+            it =>
+              (it.productName && it.productName.toLowerCase().includes(s)) ||
+              (it.imei && it.imei.toLowerCase().includes(s)) ||
+              (it.variant && it.variant.toLowerCase().includes(s)) ||
+              (it.color && it.color.toLowerCase().includes(s))
+          ))
     );
   }
 
@@ -133,6 +149,7 @@ router.post('/invoice', (req, res) => {
   const products = db.get('products').filter({ businessId }).value() || [];
   const stockErrors = [];
   const isCashier = req.user?.role === 'CASHIER';
+  const isElectronics = isElectronicsBusiness(business);
   const normalizedItems = [];
 
   for (const item of items) {
@@ -145,6 +162,10 @@ router.post('/invoice', (req, res) => {
     if (!Number.isFinite(itemDiscPct) || itemDiscPct < 0 || itemDiscPct > 100) {
       return res.status(400).json({ message: 'Item discount must be between 0% and 100%.' });
     }
+
+    const itemImei = String(item.imei || item.serialNumber || '').trim().slice(0, 200);
+    const itemVariant = item.variant !== undefined ? String(item.variant).trim().slice(0, 100) : '';
+    const itemColor = item.color !== undefined ? String(item.color).trim().slice(0, 64) : '';
 
     if (item.productId) {
       const prod = products.find(p => p.id === item.productId);
@@ -171,6 +192,9 @@ router.post('/invoice', (req, res) => {
       normalizedItems.push({
         productId: prod.id,
         productName: prod.name,
+        variant: itemVariant || prod.variant || '',
+        color: itemColor || prod.color || '',
+        imei: itemImei,
         sku: prod.sku || '',
         quantity: qty,
         unitPrice: resolvedUnitPrice,
@@ -179,17 +203,21 @@ router.post('/invoice', (req, res) => {
         total: lineTotal
       });
     } else {
-      if (isCashier) {
+      // Allow unlisted IMEI/Serial electronics items for the electronics account; block ad-hoc cashier bypass elsewhere
+      if (isCashier && !(isElectronics && itemImei)) {
         return res.status(403).json({ message: 'Cashiers must select products from the inventory catalog.' });
       }
       const clientPrice = Number(item.unitPrice || 0);
-      if (!Number.isFinite(clientPrice) || clientPrice < 0) {
+      if (!Number.isFinite(clientPrice) || clientPrice <= 0) {
         return res.status(400).json({ message: `Invalid unit price for "${item.productName || 'item'}".` });
       }
       const lineTotal = Number((qty * clientPrice * (1 - itemDiscPct / 100)).toFixed(2));
       normalizedItems.push({
         productId: null,
-        productName: String(item.productName || 'Custom Item').slice(0, 200),
+        productName: String(item.productName || 'Custom Item').trim().slice(0, 200),
+        variant: itemVariant,
+        color: itemColor,
+        imei: itemImei,
         sku: String(item.sku || '').slice(0, 64),
         quantity: qty,
         unitPrice: clientPrice,
@@ -291,16 +319,28 @@ router.post('/invoice', (req, res) => {
     paymentHistory
   };
 
-  // 2. Decrement product stock & create stock movement audit log
-  for (const item of items) {
+  // 2. Decrement product stock & remove sold IMEI/serials & create stock movement audit log
+  for (const item of normalizedItems) {
     if (item.productId) {
       const prod = db.get('products').find({ id: item.productId, businessId }).value();
       if (prod) {
         const prevQty = prod.quantity;
         const newQty = Math.max(0, prevQty - Number(item.quantity));
+        const existingSerials = Array.isArray(prod.serialNumbers) ? prod.serialNumbers : [];
+        let updatedSerials = existingSerials;
+        if (item.imei && existingSerials.length > 0) {
+          const soldTokens = new Set(
+            item.imei
+              .split(/[\s,]+/)
+              .map((t) => t.trim().toLowerCase())
+              .filter(Boolean)
+          );
+          updatedSerials = existingSerials.filter((sn) => !soldTokens.has(String(sn).trim().toLowerCase()));
+        }
+
         db.get('products')
           .find({ id: item.productId, businessId })
-          .assign({ quantity: newQty })
+          .assign({ quantity: newQty, serialNumbers: updatedSerials })
           .write();
 
         const updatedProd = db.get('products').find({ id: item.productId, businessId }).value();
@@ -315,7 +355,7 @@ router.post('/invoice', (req, res) => {
           quantity: -Number(item.quantity),
           previousQuantity: prevQty,
           newQuantity: newQty,
-          reason: `Invoice #${invoiceNumber}`,
+          reason: item.imei ? `Invoice #${invoiceNumber} (IMEI/SN: ${item.imei})` : `Invoice #${invoiceNumber}`,
           createdBy: actorFromReq(req),
           date: invoiceDate
         };

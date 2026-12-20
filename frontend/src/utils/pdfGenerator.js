@@ -198,10 +198,13 @@ export async function createInvoiceDoc(invoice, business = {}) {
     const price = Number(item.unitPrice) || 0;
     const discount = Number(item.discount) || 0;
     const total = Number(item.total) || (qty * price - discount);
+    const metaParts = [item.variant, item.color].filter(Boolean).join(' / ');
+    const serialLine = item.imei ? `\nIMEI/SN: ${item.imei}` : '';
+    const desc = `${item.productName || 'Item'}${metaParts ? ` (${metaParts})` : ''}${item.sku && item.sku !== 'UNLISTED' ? ` [${item.sku}]` : ''}${serialLine}`;
 
     return [
       idx + 1,
-      `${item.productName || 'Item'}${item.sku ? ` (${item.sku})` : ''}`,
+      desc,
       qty,
       formatCurrencyPDF(price, currency),
       discount > 0 ? formatCurrencyPDF(discount, currency) : '-',
@@ -392,14 +395,19 @@ export async function printThermalReceipt(invoice, business = {}) {
   const isPartial = balAmt > 0 && paidAmt > 0;
   const statusLabel = isFullyPaid ? 'PAID' : isPartial ? 'PARTIALLY PAID' : 'UNPAID / DUE';
 
-  const itemsHtml = (invoice.items || []).map((it) => `
+  const itemsHtml = (invoice.items || []).map((it) => {
+    const metaParts = [it.variant, it.color].filter(Boolean).join(' / ');
+    return `
     <tr>
-      <td style="padding: 3px 0; text-align: left;">${escapeHtml(it.productName)}</td>
+      <td style="padding: 3px 0; text-align: left;">
+        ${escapeHtml(it.productName)}${metaParts ? `<div style="font-size:10px;color:#333;">${escapeHtml(metaParts)}</div>` : ''}${it.imei ? `<div style="font-size:10px;">IMEI/SN: ${escapeHtml(it.imei)}</div>` : ''}
+      </td>
       <td style="padding: 3px 0; text-align: center;">${Number(it.quantity) || 0}</td>
       <td style="padding: 3px 0; text-align: right;">${currency}${Number(it.unitPrice || 0).toFixed(2)}</td>
       <td style="padding: 3px 0; text-align: right; font-weight: bold;">${currency}${Number(it.total || 0).toFixed(2)}</td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 
   const isInclusive = invoice.taxMode === 'inclusive' || (invoice.taxRate > 0 && invoice.grandTotal === invoice.subtotal);
   const taxableBase = isInclusive && invoice.taxTotal > 0 ? Math.max(0, invoice.grandTotal - invoice.taxTotal) : (invoice.subtotal || invoice.grandTotal);
