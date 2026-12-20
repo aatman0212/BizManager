@@ -97,7 +97,7 @@ export default function BusinessCopilot({ title = 'Business Insights' }) {
           placeholder="Ask about low stock, top margin products, expenses, or overdue balances..."
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          style={{ flex: 1, minWidth: 220, background: '#fff' }}
+          style={{ flex: '1 1 180px', minWidth: 0, background: '#fff' }}
         />
         <button type="submit" className="btn btn-primary" disabled={asking || !question.trim()}>
           {asking ? <Loader2 size={15} className="spin" /> : <Send size={15} />}

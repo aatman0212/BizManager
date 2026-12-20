@@ -99,6 +99,10 @@ export default function Signup() {
       {/* Right Signup Form Card */}
       <div className="auth-form-panel">
         <div className="auth-card-box">
+          <div className="auth-mobile-brand">
+            <div className="brand-logo-icon mobile-logo-icon"><Store size={18} /></div>
+            <span>BizManager</span>
+          </div>
           <div className="auth-header">
             <h2>Create Business Account</h2>
             <p>Register your store or company on BizManager</p>

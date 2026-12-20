@@ -405,7 +405,7 @@ export default function RecordPaymentModal({
                 </div>
               </div>
 
-              <div style={{ minWidth: '180px' }}>
+              <div style={{ flex: '1 1 160px', minWidth: 0 }}>
                 <label className="form-label" style={{ fontSize: '0.74rem', marginBottom: 4 }}>Amount to Collect ({currency})</label>
                 <input
                   type="number"
@@ -438,7 +438,7 @@ export default function RecordPaymentModal({
             </div>
 
             {/* Payment Mode Tabs */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+            <div className="record-pay-mode-tabs">
               {[
                 { id: 'UPI', label: 'UPI / Gateway', icon: QrCode },
                 { id: 'Cash', label: 'Cash', icon: Banknote },
@@ -483,7 +483,7 @@ export default function RecordPaymentModal({
                 padding: '14px'
               }}>
                 {/* QR + Link Grid */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 210px) 1fr', gap: '16px', alignItems: 'center' }}>
+                <div className="record-pay-gateway-grid">
                   {/* Left: Scannable QR */}
                   <div style={{ textAlign: 'center', background: '#fff', padding: '10px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
                     <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', marginBottom: '8px' }}>

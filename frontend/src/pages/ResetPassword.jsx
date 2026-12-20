@@ -62,6 +62,10 @@ export default function ResetPassword() {
 
       <div className="auth-form-panel">
         <div className="auth-card-box">
+          <div className="auth-mobile-brand">
+            <div className="brand-logo-icon mobile-logo-icon"><Store size={18} /></div>
+            <span>BizManager</span>
+          </div>
           <div className="auth-header">
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 6, color: 'var(--primary)', fontWeight: 700, fontSize: '0.82rem' }}>
               <KeyRound size={16} /> NEW PASSWORD

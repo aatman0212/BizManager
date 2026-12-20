@@ -393,7 +393,7 @@ function BarcodeScannerInner({
               </button>
             )}
 
-            <form onSubmit={handleManualSubmit} style={{ display: 'flex', gap: '6px', flex: 1, minWidth: '200px' }}>
+            <form onSubmit={handleManualSubmit} style={{ display: 'flex', gap: '6px', flex: '1 1 180px', minWidth: 0 }}>
               <input
                 type="text"
                 placeholder="Or enter / USB-scan SKU..."

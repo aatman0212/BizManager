@@ -372,7 +372,7 @@ export default function InvoiceDetailModal({
                   type="text"
                   readOnly
                   value={paymentLink.paymentUrl}
-                  style={{ flex: 1, minWidth: 220, background: '#fff' }}
+                  style={{ flex: '1 1 180px', minWidth: 0, background: '#fff' }}
                 />
                 <button type="button" className="btn btn-small btn-primary" onClick={handleCopyPaymentLink}>
                   {linkCopied ? <><Check size={13} /> Copied</> : <><Copy size={13} /> Copy</>}
