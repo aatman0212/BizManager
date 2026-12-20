@@ -1135,15 +1135,23 @@ export default function Products() {
                     required
                   >
                     <option value="">-- Choose Product --</option>
-                    {products.map((p) => {
-                      const linked = Array.isArray(p.serialNumbers) ? p.serialNumbers.length : 0;
-                      const pending = Math.max(0, Number(p.quantity || 0) - linked);
-                      return (
-                        <option key={p.id} value={p.id}>
-                          {p.name}{p.variant || p.color ? ` (${[p.variant, p.color].filter(Boolean).join(', ')})` : ''} — Stock: {p.quantity}{pending > 0 ? ` (${pending} IMEI pending)` : ''}
-                        </option>
-                      );
-                    })}
+                    {[...products]
+                      .sort((a, b) => {
+                        const pendingA = Math.max(0, Number(a.quantity || 0) - (Array.isArray(a.serialNumbers) ? a.serialNumbers.length : 0));
+                        const pendingB = Math.max(0, Number(b.quantity || 0) - (Array.isArray(b.serialNumbers) ? b.serialNumbers.length : 0));
+                        if (pendingA > 0 && pendingB === 0) return -1;
+                        if (pendingA === 0 && pendingB > 0) return 1;
+                        return pendingB - pendingA;
+                      })
+                      .map((p) => {
+                        const linked = Array.isArray(p.serialNumbers) ? p.serialNumbers.length : 0;
+                        const pending = Math.max(0, Number(p.quantity || 0) - linked);
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {pending > 0 ? `[${pending} pending] ` : ''}{p.name}{p.variant || p.color ? ` (${[p.variant, p.color].filter(Boolean).join(', ')})` : ''} — Stock: {p.quantity}
+                          </option>
+                        );
+                      })}
                   </select>
                 </div>
 
