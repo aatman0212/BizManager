@@ -51,6 +51,15 @@ export default function InvoiceDetailModal({
   const [refundMethod, setRefundMethod] = useState('Cash');
   const [returning, setReturning] = useState(false);
 
+  // EMI Disbursement state
+  const [showDisbForm, setShowDisbForm] = useState(false);
+  const [disbAmount, setDisbAmount] = useState('');
+  const [disbDate, setDisbDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [disbRef, setDisbRef] = useState('');
+  const [disbNotes, setDisbNotes] = useState('');
+  const [disbSettled, setDisbSettled] = useState(true);
+  const [disbSaving, setDisbSaving] = useState(false);
+
   const currency = business.currency || '₹';
 
   // Compute remaining returnable quantity for each invoice item
@@ -170,6 +179,45 @@ export default function InvoiceDetailModal({
     }
   };
 
+  const handleOpenDisbForm = () => {
+    setDisbAmount(String(Math.max(0, Number(invoice.balance || 0)) || ''));
+    setDisbDate(new Date().toISOString().slice(0, 10));
+    setDisbRef('');
+    setDisbNotes('');
+    setDisbSettled(true);
+    setShowDisbForm(true);
+    setShowPayForm(false);
+    setError('');
+  };
+
+  const handleRecordDisbursement = async (e) => {
+    e.preventDefault();
+    const amt = Number(disbAmount);
+    if (!amt || amt <= 0) {
+      setError('Enter a valid positive disbursement amount.');
+      return;
+    }
+    setDisbSaving(true);
+    setError('');
+    try {
+      const res = await api.put(`/sales/invoice/${invoice.id}/disbursement`, {
+        amount: amt,
+        date: disbDate,
+        reference: disbRef.trim(),
+        notes: disbNotes.trim(),
+        markSettled: disbSettled
+      });
+      setShowDisbForm(false);
+      if (onInvoiceUpdated) {
+        onInvoiceUpdated(res.data);
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to record finance disbursement.');
+    } finally {
+      setDisbSaving(false);
+    }
+  };
+
   const getStatusBadge = (status, balance) => {
     const s = status || (balance <= 0 ? 'PAID' : 'UNPAID');
     if (s === 'RETURNED') {
@@ -257,6 +305,15 @@ export default function InvoiceDetailModal({
                 onClick={() => setShowPayForm(true)}
               >
                 <IndianRupee size={15} /> Record Payment
+              </button>
+            )}
+
+            {canProcessReturn && invoice.emi?.isEmi && !invoice.emi.disbursed && !showDisbForm && (
+              <button
+                className="btn btn-secondary"
+                onClick={handleOpenDisbForm}
+              >
+                <CheckCircle size={15} /> Add Disbursement ({invoice.emi.financeCompany})
               </button>
             )}
 
@@ -409,6 +466,63 @@ export default function InvoiceDetailModal({
             </div>
           )}
 
+          {/* Inline EMI Finance Disbursement Form */}
+          {showDisbForm && invoice.emi?.isEmi && (
+            <form className="quick-pay-card" onSubmit={handleRecordDisbursement}>
+              <h4>Record {invoice.emi.financeCompany} Finance Disbursement</h4>
+              <p className="small-text muted mb-2">
+                Grand Total: {formatCurrency(invoice.grandTotal, currency)} &bull; Down Payment: {formatCurrency(invoice.emi.downPayment || 0, currency)} &bull; Pending: {formatCurrency(invoice.balance, currency)}
+              </p>
+              {error && <div className="alert alert-error">{error}</div>}
+              <div className="form-row">
+                <input
+                  type="number"
+                  step="any"
+                  min="1"
+                  placeholder={`Disbursed Amount (${currency})`}
+                  value={disbAmount}
+                  onChange={(e) => setDisbAmount(e.target.value)}
+                  required
+                />
+                <input
+                  type="date"
+                  value={disbDate}
+                  onChange={(e) => setDisbDate(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="UTR / Finance Ref # (optional)"
+                  value={disbRef}
+                  onChange={(e) => setDisbRef(e.target.value)}
+                />
+              </div>
+              <div className="form-group mt-2">
+                <input
+                  type="text"
+                  placeholder="Notes (optional, e.g. subvention deducted)"
+                  value={disbNotes}
+                  onChange={(e) => setDisbNotes(e.target.value)}
+                />
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', marginTop: '6px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={disbSettled}
+                  onChange={(e) => setDisbSettled(e.target.checked)}
+                />
+                Mark EMI bill fully settled (if finance deducted processing/dealer fee)
+              </label>
+              <div className="form-actions mt-2">
+                <button type="submit" className="btn btn-primary" disabled={disbSaving}>
+                  {disbSaving ? 'Saving...' : 'Save Disbursement'}
+                </button>
+                <button type="button" className="btn btn-outline" onClick={() => setShowDisbForm(false)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
           {/* Inline Payment Form */}
           {showPayForm && (
             <form className="quick-pay-card" onSubmit={handleRecordPayment}>
@@ -468,6 +582,23 @@ export default function InvoiceDetailModal({
                 <div><strong>Invoice Date:</strong> {new Date(invoice.date).toLocaleString('en-IN')}</div>
                 {invoice.createdBy?.name && (
                   <div><strong>Billed By:</strong> {invoice.createdBy.name} ({invoice.createdBy.role})</div>
+                )}
+                {invoice.emi?.isEmi && (
+                  <div style={{ marginTop: '6px', padding: '6px 8px', background: '#eff6ff', borderRadius: '6px', border: '1px solid #bfdbfe' }}>
+                    <div><strong>EMI Finance:</strong> {invoice.emi.financeCompany}</div>
+                    <div><strong>Down Payment:</strong> {formatCurrency(invoice.emi.downPayment || 0, currency)}</div>
+                    {(invoice.emi.emiAmount > 0 || invoice.emi.tenureMonths > 0) && (
+                      <div>
+                        <strong>EMI Plan:</strong> {formatCurrency(invoice.emi.emiAmount || 0, currency)} &times; {invoice.emi.tenureMonths || 0} months
+                      </div>
+                    )}
+                    <div>
+                      <strong>Disbursement:</strong>{' '}
+                      {invoice.emi.disbursed
+                        ? `Disbursed ${formatCurrency(invoice.emi.disbursementAmount || 0, currency)} on ${new Date(invoice.emi.disbursementDate).toLocaleDateString('en-IN')}${invoice.emi.disbursementRef ? ` (Ref: ${invoice.emi.disbursementRef})` : ''}${invoice.emi.dealerDeduction > 0 ? ` • Fee/Ded: ${formatCurrency(invoice.emi.dealerDeduction, currency)}` : ''}`
+                        : 'Pending (add after payout)'}
+                    </div>
+                  </div>
                 )}
                 {invoice.dueDate && (
                   <div><strong>Due Date:</strong> {new Date(invoice.dueDate).toLocaleDateString('en-IN')}</div>

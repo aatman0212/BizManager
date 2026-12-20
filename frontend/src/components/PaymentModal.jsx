@@ -26,6 +26,7 @@ export default function PaymentModal({
   business = {},
   paymentMethod = 'UPI', // Passed from POS screen selection
   initialAmountPaid,
+  emiInfo = null,
   onConfirmCheckout,
   submitting = false
 }) {
@@ -199,7 +200,7 @@ export default function PaymentModal({
         <div className="modal-body payment-gateway-body" style={{ padding: '18px 22px' }}>
           {/* Top Amount Banner */}
           <div className="payment-amount-banner" style={{ margin: '0 0 16px 0' }}>
-            <div className="banner-subtext">TOTAL BILL AMOUNT</div>
+            <div className="banner-subtext">{emiInfo?.isEmi ? 'TOTAL BILL AMOUNT (EMI SALE)' : 'TOTAL BILL AMOUNT'}</div>
             <div className="banner-amount-value">{formatCurrency(grandTotal, currency)}</div>
             <div className="banner-details">
               <span>Subtotal: {formatCurrency(summary.subtotal, currency)}</span>
@@ -207,6 +208,20 @@ export default function PaymentModal({
               {summary.taxTotal > 0 && <span> • GST ({summary.taxRate}% {summary.taxMode === 'inclusive' ? 'Incl.' : ''}): {formatCurrency(summary.taxTotal, currency)}</span>}
             </div>
           </div>
+
+          {emiInfo?.isEmi && (
+            <div className="alert alert-info mb-3" style={{ fontSize: '0.84rem', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+              <div>
+                <strong>Finance EMI ({emiInfo.financeCompany})</strong>
+                {emiInfo.emiAmount > 0 && emiInfo.tenureMonths > 0
+                  ? ` • ${formatCurrency(emiInfo.emiAmount, currency)} × ${emiInfo.tenureMonths} months`
+                  : ''}
+              </div>
+              <div>
+                Down Payment Now: <strong>{formatCurrency(calculatedPaid, currency)}</strong> &bull; Finance Pending Disbursement: <strong>{formatCurrency(pendingBalance, currency)}</strong>
+              </div>
+            </div>
+          )}
 
           {gatewayError && (
             <div className="alert alert-error mb-3">

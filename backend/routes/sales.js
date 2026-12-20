@@ -120,6 +120,7 @@ router.post('/invoice', (req, res) => {
     grandTotal,
     amountPaid,
     paymentMethod,
+    emi,
     notes,
     date,
     dueDate
@@ -261,7 +262,40 @@ router.post('/invoice', (req, res) => {
     calculatedGrandTotal = Number((calculatedSubtotal + calculatedTax).toFixed(2));
   }
 
-  const reqPaid = Number(amountPaid || 0);
+  let normalizedEmi = null;
+  if (emi && emi.isEmi) {
+    const financeCompany = String(emi.financeCompany || '').trim().slice(0, 64);
+    if (!financeCompany) {
+      return res.status(400).json({ message: 'Please select a finance company for EMI billing.' });
+    }
+    const downPaymentVal = Number(emi.downPayment ?? amountPaid ?? 0);
+    const emiAmountVal = Number(emi.emiAmount || 0);
+    const tenureMonthsVal = Math.round(Number(emi.tenureMonths || 0));
+    if (!Number.isFinite(downPaymentVal) || downPaymentVal < 0) {
+      return res.status(400).json({ message: 'Down payment cannot be negative.' });
+    }
+    if (!Number.isFinite(emiAmountVal) || emiAmountVal < 0) {
+      return res.status(400).json({ message: 'Monthly EMI amount cannot be negative.' });
+    }
+    if (!Number.isFinite(tenureMonthsVal) || tenureMonthsVal < 0) {
+      return res.status(400).json({ message: 'EMI tenure months cannot be negative.' });
+    }
+    normalizedEmi = {
+      isEmi: true,
+      financeCompany,
+      downPayment: Number(Math.min(downPaymentVal, calculatedGrandTotal).toFixed(2)),
+      emiAmount: Number(emiAmountVal.toFixed(2)),
+      tenureMonths: tenureMonthsVal,
+      disbursed: false,
+      disbursementAmount: 0,
+      disbursementDate: null,
+      disbursementRef: '',
+      disbursementNotes: '',
+      dealerDeduction: 0
+    };
+  }
+
+  const reqPaid = normalizedEmi && amountPaid === undefined ? normalizedEmi.downPayment : Number(amountPaid || 0);
   if (!Number.isFinite(reqPaid) || reqPaid < 0) {
     return res.status(400).json({ message: 'Amount paid cannot be negative.' });
   }
@@ -284,7 +318,9 @@ router.post('/invoice', (req, res) => {
       id: uuidv4(),
       amount: paid,
       method: paymentMethod || 'Cash',
-      notes: 'Initial payment at billing',
+      notes: normalizedEmi
+        ? `Down payment at billing (${normalizedEmi.financeCompany} EMI)`
+        : 'Initial payment at billing',
       date: invoiceDate
     });
   }
@@ -312,6 +348,7 @@ router.post('/invoice', (req, res) => {
     upiAmount: Number(req.body.upiAmount || 0),
     cardAmount: Number(req.body.cardAmount || 0),
     status,
+    emi: normalizedEmi,
     notes: notes || (business?.invoiceNotes || 'Thank you for your business!'),
     date: invoiceDate,
     dueDate: dueDate || null,
@@ -411,6 +448,79 @@ router.put('/invoice/:id/pay', (req, res) => {
       balance: newBalance,
       status: newStatus,
       paymentHistory: updatedHistory
+    })
+    .write();
+
+  const updatedInvoice = db.get('invoices').find({ id: req.params.id, businessId }).value();
+  syncInvoice(updatedInvoice);
+  res.json(updatedInvoice);
+});
+
+// PUT /api/sales/invoice/:id/disbursement - record finance disbursement afterwards for EMI invoices (OWNER or MANAGER)
+router.put('/invoice/:id/disbursement', requireRole('OWNER', 'MANAGER'), (req, res) => {
+  const businessId = req.user.businessId;
+  const invoice = db.get('invoices').find({ id: req.params.id, businessId }).value();
+  if (!invoice) return res.status(404).json({ message: 'Invoice not found.' });
+  if (!invoice.emi || !invoice.emi.isEmi) {
+    return res.status(400).json({ message: 'This invoice is not marked as an EMI sale.' });
+  }
+  if (invoice.emi.disbursed) {
+    return res.status(400).json({ message: 'Disbursement has already been recorded for this EMI invoice.' });
+  }
+
+  const { amount, date: disbDate, reference = '', notes = '', markSettled = true } = req.body || {};
+  const disbAmt = Number(amount);
+  if (!Number.isFinite(disbAmt) || disbAmt <= 0) {
+    return res.status(400).json({ message: 'Please enter a valid positive disbursement amount.' });
+  }
+
+  const currentBalance = Math.max(0, Number(invoice.balance || 0));
+  const appliedPayment = Number(Math.min(disbAmt, currentBalance).toFixed(2));
+  const newAmountPaid = Number((Number(invoice.amountPaid || 0) + appliedPayment).toFixed(2));
+  const dealerDeduction = markSettled
+    ? Number(Math.max(0, currentBalance - appliedPayment).toFixed(2))
+    : 0;
+  const newBalance = markSettled
+    ? 0
+    : Number(Math.max(0, Number(invoice.grandTotal || 0) - newAmountPaid).toFixed(2));
+  const newStatus = newBalance === 0 ? 'PAID' : 'PARTIAL';
+
+  const cleanRef = String(reference || '').trim().slice(0, 100);
+  const cleanNotes = String(notes || '').trim().slice(0, 200);
+  const recordedAt = disbDate ? new Date(disbDate).toISOString() : new Date().toISOString();
+
+  const paymentRecord = {
+    id: uuidv4(),
+    amount: appliedPayment,
+    method: `Finance Disbursement (${invoice.emi.financeCompany})`,
+    notes: [
+      cleanRef ? `Ref: ${cleanRef}` : '',
+      dealerDeduction > 0 ? `Finance deduction/fee: ₹${dealerDeduction}` : '',
+      cleanNotes
+    ]
+      .filter(Boolean)
+      .join(' • ') || `${invoice.emi.financeCompany} EMI disbursement`,
+    date: recordedAt
+  };
+
+  const updatedEmi = {
+    ...invoice.emi,
+    disbursed: true,
+    disbursementAmount: Number(disbAmt.toFixed(2)),
+    disbursementDate: recordedAt,
+    disbursementRef: cleanRef,
+    disbursementNotes: cleanNotes,
+    dealerDeduction
+  };
+
+  db.get('invoices')
+    .find({ id: req.params.id, businessId })
+    .assign({
+      amountPaid: newAmountPaid,
+      balance: newBalance,
+      status: newStatus,
+      emi: updatedEmi,
+      paymentHistory: [...(invoice.paymentHistory || []), paymentRecord]
     })
     .write();
 

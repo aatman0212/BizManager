@@ -262,16 +262,27 @@ export async function createInvoiceDoc(invoice, business = {}) {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(`Payment Mode: ${invoice.paymentMethod || 'Cash'}`, margin + 4, finalY + 13);
-  doc.text(`Invoice Status: ${invoice.balance <= 0 ? 'Fully Paid' : (invoice.amountPaid > 0 ? 'Partially Paid' : 'Unpaid / Due')}`, margin + 4, finalY + 18);
+  let pY = finalY + 12;
+  doc.text(`Payment Mode: ${invoice.paymentMethod || 'Cash'}${invoice.emi?.isEmi ? ` (EMI - ${invoice.emi.financeCompany})` : ''}`, margin + 4, pY);
+  pY += 4.5;
+  doc.text(`Invoice Status: ${invoice.balance <= 0 ? 'Fully Paid' : (invoice.amountPaid > 0 ? 'Partially Paid' : 'Unpaid / Due')}`, margin + 4, pY);
+  pY += 4.5;
+  if (invoice.emi?.isEmi) {
+    const emiPlan = invoice.emi.emiAmount > 0 && invoice.emi.tenureMonths > 0
+      ? ` | EMI: Rs. ${Number(invoice.emi.emiAmount).toLocaleString('en-IN')} x ${invoice.emi.tenureMonths}m`
+      : '';
+    doc.text(`Down Payment: Rs. ${Number(invoice.emi.downPayment || 0).toLocaleString('en-IN')}${emiPlan}`, margin + 4, pY);
+    pY += 4.5;
+  }
   if (invoice.dueDate) {
-    doc.text(`Due Date: ${new Date(invoice.dueDate).toLocaleDateString('en-IN')}`, margin + 4, finalY + 23);
+    doc.text(`Due Date: ${new Date(invoice.dueDate).toLocaleDateString('en-IN')}`, margin + 4, pY);
+    pY += 4.5;
   }
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
-  doc.text('Terms & Notes:', margin + 4, finalY + 30);
+  doc.text('Terms & Notes:', margin + 4, Math.max(finalY + 29, pY + 1));
 
   doc.setFont('helvetica', 'italic');
   doc.setFontSize(7);
@@ -280,7 +291,7 @@ export async function createInvoiceDoc(invoice, business = {}) {
     invoice.notes || business.invoiceNotes || 'Thank you for your business! Items once sold can be returned/exchanged within 7 days.',
     notesWidth - 8
   );
-  doc.text(noteLines, margin + 4, finalY + 35);
+  doc.text(noteLines, margin + 4, Math.max(finalY + 34, pY + 6));
 
   // Summary Card Box on Right (Neatly formatted without overflow)
   doc.setFillColor(248, 250, 252);
@@ -497,6 +508,11 @@ export async function printThermalReceipt(invoice, business = {}) {
               <td style="padding-top:2px;">BALANCE DUE:</td>
               <td class="text-right" style="padding-top:2px;">${currency}${balAmt.toFixed(2)}</td>
             </tr>
+          ` : ''}
+          ${invoice.emi?.isEmi ? `
+            <tr><td>EMI Finance:</td><td class="text-right">${escapeHtml(invoice.emi.financeCompany || '')}</td></tr>
+            <tr><td>Down Payment:</td><td class="text-right">${currency}${Number(invoice.emi.downPayment || 0).toFixed(2)}</td></tr>
+            ${invoice.emi.emiAmount > 0 && invoice.emi.tenureMonths > 0 ? `<tr><td>EMI Plan:</td><td class="text-right">${currency}${Number(invoice.emi.emiAmount).toFixed(0)} x ${Number(invoice.emi.tenureMonths)}m</td></tr>` : ''}
           ` : ''}
         </table>
 

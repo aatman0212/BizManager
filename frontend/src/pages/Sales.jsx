@@ -69,8 +69,23 @@ export default function Sales() {
   const [taxMode, setTaxMode] = useState('inclusive'); // 'inclusive' (MRP Standard) | 'exclusive' (Add on top)
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [amountPaidInput, setAmountPaidInput] = useState('');
+  const [boughtOnEmi, setBoughtOnEmi] = useState(false);
+  const [emiFinance, setEmiFinance] = useState('IDFC');
+  const [emiDownPayment, setEmiDownPayment] = useState('');
+  const [emiMonthlyAmount, setEmiMonthlyAmount] = useState('');
+  const [emiTenureMonths, setEmiTenureMonths] = useState('');
   const [invoiceNotes, setInvoiceNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [disbursementModal, setDisbursementModal] = useState({
+    isOpen: false,
+    invoice: null,
+    amount: '',
+    date: new Date().toISOString().slice(0, 10),
+    reference: '',
+    notes: '',
+    markSettled: true,
+    saving: false
+  });
 
   // Quick Customer Creation Modal inside POS
   const [showQuickCustModal, setShowQuickCustModal] = useState(false);
@@ -412,8 +427,12 @@ export default function Sales() {
     }
   }, [postDiscountTotal, rateNum, taxMode]);
 
-  // Set full paid by default when grand total updates if user didn't enter custom
-  const effectiveAmountPaid = amountPaidInput === '' ? grandTotal : Math.max(0, Math.min(grandTotal, Number(amountPaidInput) || 0));
+  // Set full paid by default when grand total updates if user didn't enter custom (or Down Payment in EMI mode)
+  const effectiveAmountPaid = boughtOnEmi
+    ? Math.max(0, Math.min(grandTotal, Number(emiDownPayment) || 0))
+    : amountPaidInput === ''
+    ? grandTotal
+    : Math.max(0, Math.min(grandTotal, Number(amountPaidInput) || 0));
   const balanceDue = Math.max(0, grandTotal - effectiveAmountPaid);
 
   // Quick Customer Creation
@@ -478,11 +497,23 @@ export default function Sales() {
       taxRate: Number(taxRate) || 0,
       taxMode,
       grandTotal,
-      amountPaid: paymentDetails.amountPaid !== undefined ? paymentDetails.amountPaid : (amountPaidInput === '' ? grandTotal : Number(amountPaidInput)),
+      amountPaid:
+        paymentDetails.amountPaid !== undefined
+          ? paymentDetails.amountPaid
+          : effectiveAmountPaid,
       cashAmount: paymentDetails.cashAmount || 0,
       upiAmount: paymentDetails.upiAmount || 0,
       cardAmount: paymentDetails.cardAmount || 0,
       paymentMethod: paymentDetails.paymentMethod || paymentMethod,
+      emi: boughtOnEmi
+        ? {
+            isEmi: true,
+            financeCompany: emiFinance,
+            downPayment: Math.max(0, Math.min(grandTotal, Number(emiDownPayment) || 0)),
+            emiAmount: Math.max(0, Number(emiMonthlyAmount) || 0),
+            tenureMonths: Math.max(0, Math.round(Number(emiTenureMonths) || 0))
+          }
+        : null,
       notes: paymentDetails.notes || invoiceNotes
     };
 
@@ -497,6 +528,11 @@ export default function Sales() {
       setCart([]);
       setDiscountVal('');
       setAmountPaidInput('');
+      setBoughtOnEmi(false);
+      setEmiFinance('IDFC');
+      setEmiDownPayment('');
+      setEmiMonthlyAmount('');
+      setEmiTenureMonths('');
       setSelectedCustomerId('');
       setWalkInName('');
       setWalkInPhone('');
@@ -527,7 +563,11 @@ export default function Sales() {
   const filteredInvoices = useMemo(() => {
     return invoices.filter((inv) => {
       // Status filter
-      if (historyStatus !== 'ALL') {
+      if (historyStatus === 'EMI_PENDING') {
+        if (!inv.emi?.isEmi || inv.emi?.disbursed) return false;
+      } else if (historyStatus === 'EMI_ALL') {
+        if (!inv.emi?.isEmi) return false;
+      } else if (historyStatus !== 'ALL') {
         const invStatus = inv.status || (inv.balance <= 0 ? 'PAID' : 'UNPAID');
         if (invStatus.toUpperCase() !== historyStatus.toUpperCase()) return false;
       }
@@ -575,6 +615,44 @@ export default function Sales() {
       loadMasterData();
     } catch (err) {
       alert(err.response?.data?.message || 'Failed to delete invoice.');
+    }
+  };
+
+  const handleOpenDisbursementModal = (inv) => {
+    setDisbursementModal({
+      isOpen: true,
+      invoice: inv,
+      amount: String(Math.max(0, Number(inv.balance || 0)) || ''),
+      date: new Date().toISOString().slice(0, 10),
+      reference: '',
+      notes: '',
+      markSettled: true,
+      saving: false
+    });
+  };
+
+  const handleSaveDisbursement = async (e) => {
+    e.preventDefault();
+    const inv = disbursementModal.invoice;
+    const amt = Number(disbursementModal.amount);
+    if (!inv || !amt || amt <= 0) {
+      alert('Please enter a valid positive disbursement amount.');
+      return;
+    }
+    setDisbursementModal((prev) => ({ ...prev, saving: true }));
+    try {
+      await api.put(`/sales/invoice/${inv.id}/disbursement`, {
+        amount: amt,
+        date: disbursementModal.date,
+        reference: disbursementModal.reference.trim(),
+        notes: disbursementModal.notes.trim(),
+        markSettled: disbursementModal.markSettled
+      });
+      setDisbursementModal((prev) => ({ ...prev, isOpen: false, invoice: null, saving: false }));
+      loadMasterData();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to record finance disbursement.');
+      setDisbursementModal((prev) => ({ ...prev, saving: false }));
     }
   };
 
@@ -1078,10 +1156,108 @@ export default function Sales() {
                 </div>
               </div>
 
+              {/* Bought on EMI Toggle & Finance Details (Electronics Mode Only) */}
+              {isElectronics && (
+                <div
+                  style={{
+                    marginTop: '12px',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: boughtOnEmi ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                    background: boughtOnEmi ? '#eff6ff' : '#f8fafc'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <label className="form-label m-0" style={{ fontWeight: 700 }}>
+                      Bought on EMI / Finance?
+                    </label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${!boughtOnEmi ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setBoughtOnEmi(false)}
+                      >
+                        No
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${boughtOnEmi ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setBoughtOnEmi(true)}
+                      >
+                        Yes (EMI)
+                      </button>
+                    </div>
+                  </div>
+
+                  {boughtOnEmi && (
+                    <div style={{ marginTop: '10px', display: 'grid', gap: '10px' }}>
+                      <div className="form-grid">
+                        <div className="form-group m-0">
+                          <label className="form-label">Finance Company *</label>
+                          <select value={emiFinance} onChange={(e) => setEmiFinance(e.target.value)}>
+                            <option value="IDFC">IDFC</option>
+                            <option value="Bajaj">Bajaj</option>
+                            <option value="HDB">HDB</option>
+                            <option value="Home Credit">Home Credit</option>
+                            <option value="Other">Other</option>
+                          </select>
+                        </div>
+
+                        <div className="form-group m-0">
+                          <label className="form-label">Down Payment Now ({currency})</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            placeholder="0 (if Zero DP)"
+                            value={emiDownPayment}
+                            onChange={(e) => setEmiDownPayment(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="form-grid">
+                        <div className="form-group m-0">
+                          <label className="form-label">Monthly EMI ({currency})</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            placeholder="e.g. 2500"
+                            value={emiMonthlyAmount}
+                            onChange={(e) => setEmiMonthlyAmount(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="form-group m-0">
+                          <label className="form-label">Months (Tenure)</label>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            placeholder="e.g. 9"
+                            value={emiTenureMonths}
+                            onChange={(e) => setEmiTenureMonths(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="small-text" style={{ color: '#1e40af', fontWeight: 600 }}>
+                        {emiFinance} EMI
+                        {Number(emiMonthlyAmount) > 0 && Number(emiTenureMonths) > 0
+                          ? `: ${formatCurrency(emiMonthlyAmount, currency)} × ${Math.round(Number(emiTenureMonths))} months`
+                          : ''}
+                        {' • '}Pending Finance Disbursement: {formatCurrency(balanceDue, currency)} (add later)
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Payment Details */}
               <div className="pos-payment-inputs">
                 <div className="form-group">
-                  <label className="form-label">Payment Mode</label>
+                  <label className="form-label">{boughtOnEmi ? 'Down Payment Mode' : 'Payment Mode'}</label>
                   <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
                     <option value="Cash">Cash</option>
                     <option value="UPI">UPI / QR Code</option>
@@ -1092,20 +1268,22 @@ export default function Sales() {
                   </select>
                 </div>
 
-                <div className="form-group">
-                  <label className="form-label">Amount Paid Now ({currency})</label>
-                  <input
-                    type="number"
-                    placeholder={`Full (${currency}${grandTotal.toLocaleString('en-IN')})`}
-                    value={amountPaidInput}
-                    onChange={(e) => setAmountPaidInput(e.target.value)}
-                  />
-                </div>
+                {!boughtOnEmi && (
+                  <div className="form-group">
+                    <label className="form-label">Amount Paid Now ({currency})</label>
+                    <input
+                      type="number"
+                      placeholder={`Full (${currency}${grandTotal.toLocaleString('en-IN')})`}
+                      value={amountPaidInput}
+                      onChange={(e) => setAmountPaidInput(e.target.value)}
+                    />
+                  </div>
+                )}
               </div>
 
               {balanceDue > 0 && (
                 <div className="balance-due-pill">
-                  <span>Pending Balance:</span>
+                  <span>{boughtOnEmi ? 'Pending Finance Disbursement:' : 'Pending Balance:'}</span>
                   <strong>{formatCurrency(balanceDue, currency)}</strong>
                 </div>
               )}
@@ -1204,6 +1382,8 @@ export default function Sales() {
                 <option value="PAID">PAID</option>
                 <option value="PARTIAL">PARTIAL</option>
                 <option value="UNPAID">UNPAID</option>
+                {isElectronics && <option value="EMI_PENDING">EMI — Disbursement Pending</option>}
+                {isElectronics && <option value="EMI_ALL">All EMI Bills</option>}
               </select>
 
               <select value={historyDateRange} onChange={(e) => setHistoryDateRange(e.target.value)}>
@@ -1283,8 +1463,28 @@ export default function Sales() {
                           {status === 'UNPAID' && <span className="badge badge-danger">UNPAID</span>}
                           {status === 'PARTIAL_RETURN' && <span className="badge badge-warning">PARTIAL RETURN</span>}
                           {status === 'RETURNED' && <span className="badge badge-info">RETURNED</span>}
+                          {inv.emi?.isEmi && (
+                            <div style={{ marginTop: '4px' }}>
+                              <span
+                                className={`badge ${inv.emi.disbursed ? 'badge-info' : 'badge-warning'}`}
+                                style={{ fontSize: '0.68rem' }}
+                              >
+                                EMI • {inv.emi.financeCompany} ({inv.emi.disbursed ? `Disb. ${formatCurrency(inv.emi.disbursementAmount || 0, currency)}` : 'Disb. Pending'})
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="actions-cell">
+                          {inv.emi?.isEmi && !inv.emi.disbursed && canDeleteInvoice && (
+                            <button
+                              type="button"
+                              className="btn btn-small btn-secondary"
+                              onClick={() => handleOpenDisbursementModal(inv)}
+                              title={`Record ${inv.emi.financeCompany} disbursement`}
+                            >
+                              <CheckCircle size={12} /> Add Disb.
+                            </button>
+                          )}
                           {inv.balance > 0 && (
                             <button
                               type="button"
@@ -1460,6 +1660,17 @@ export default function Sales() {
         business={businessProfile}
         paymentMethod={paymentMethod}
         initialAmountPaid={effectiveAmountPaid}
+        emiInfo={
+          boughtOnEmi
+            ? {
+                isEmi: true,
+                financeCompany: emiFinance,
+                downPayment: effectiveAmountPaid,
+                emiAmount: Number(emiMonthlyAmount) || 0,
+                tenureMonths: Math.round(Number(emiTenureMonths) || 0)
+              }
+            : null
+        }
         onConfirmCheckout={handleConfirmPaymentFromModal}
         submitting={submitting}
       />
@@ -1605,6 +1816,110 @@ export default function Sales() {
                 </button>
                 <button type="submit" className="btn btn-primary">
                   <Plus size={16} /> Add to Bill
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Record EMI Finance Disbursement Modal */}
+      {disbursementModal.isOpen && disbursementModal.invoice && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setDisbursementModal((prev) => ({ ...prev, isOpen: false }))}
+        >
+          <div className="modal-content small-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="flex-align-gap">
+                <CheckCircle size={18} className="text-primary" />
+                <h3>Add {disbursementModal.invoice.emi?.financeCompany} Disbursement</h3>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setDisbursementModal((prev) => ({ ...prev, isOpen: false }))}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveDisbursement}>
+              <div className="modal-body">
+                <div className="alert alert-info mb-3" style={{ fontSize: '0.82rem', flexDirection: 'column', alignItems: 'flex-start', gap: '3px' }}>
+                  <div>
+                    <strong>Invoice #{disbursementModal.invoice.invoiceNumber}</strong> &bull; {disbursementModal.invoice.customerName}
+                  </div>
+                  <div>
+                    Total: {formatCurrency(disbursementModal.invoice.grandTotal, currency)} &bull; Down Payment: {formatCurrency(disbursementModal.invoice.emi?.downPayment || 0, currency)} &bull; Pending: <strong>{formatCurrency(disbursementModal.invoice.balance, currency)}</strong>
+                  </div>
+                  {disbursementModal.invoice.emi?.emiAmount > 0 && disbursementModal.invoice.emi?.tenureMonths > 0 && (
+                    <div>
+                      EMI Plan: {formatCurrency(disbursementModal.invoice.emi.emiAmount, currency)} &times; {disbursementModal.invoice.emi.tenureMonths} months
+                    </div>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Disbursed Amount Received ({currency}) *</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="1"
+                    required
+                    value={disbursementModal.amount}
+                    onChange={(e) => setDisbursementModal((prev) => ({ ...prev, amount: e.target.value }))}
+                  />
+                </div>
+
+                <div className="form-grid">
+                  <div className="form-group">
+                    <label className="form-label">Disbursement Date</label>
+                    <input
+                      type="date"
+                      value={disbursementModal.date}
+                      onChange={(e) => setDisbursementModal((prev) => ({ ...prev, date: e.target.value }))}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">UTR / Finance Ref #</label>
+                    <input
+                      type="text"
+                      placeholder="Optional"
+                      value={disbursementModal.reference}
+                      onChange={(e) => setDisbursementModal((prev) => ({ ...prev, reference: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Notes (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Processing / dealer deduction if any"
+                    value={disbursementModal.notes}
+                    onChange={(e) => setDisbursementModal((prev) => ({ ...prev, notes: e.target.value }))}
+                  />
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={disbursementModal.markSettled}
+                    onChange={(e) => setDisbursementModal((prev) => ({ ...prev, markSettled: e.target.checked }))}
+                  />
+                  Mark EMI bill as PAID after disbursement
+                </label>
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setDisbursementModal((prev) => ({ ...prev, isOpen: false }))}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={disbursementModal.saving}>
+                  <Check size={16} /> {disbursementModal.saving ? 'Saving...' : 'Save Disbursement'}
                 </button>
               </div>
             </form>

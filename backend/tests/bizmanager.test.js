@@ -834,4 +834,52 @@ test('Electronics account scoping: variant/color, IMEI intake, unlisted IMEI bil
   const updatedProd = await req('GET', `/products/${phoneProd.data.id}`, null, elecToken);
   assert.equal(updatedProd.data.quantity, 1);
   assert.deepEqual(updatedProd.data.serialNumbers, ['352222222222222']);
+
+  // EMI billing with down payment & subsequent finance disbursement
+  const emiBill = await req(
+    'POST',
+    '/sales/invoice',
+    {
+      items: [{ productId: phoneProd.data.id, quantity: 1, imei: '352222222222222' }],
+      amountPaid: 15000,
+      paymentMethod: 'Cash',
+      emi: {
+        isEmi: true,
+        financeCompany: 'Bajaj',
+        downPayment: 15000,
+        emiAmount: 5000,
+        tenureMonths: 12
+      }
+    },
+    elecToken
+  );
+  assert.equal(emiBill.status, 201);
+  assert.equal(emiBill.data.amountPaid, 15000);
+  assert.equal(emiBill.data.balance, 60000);
+  assert.equal(emiBill.data.status, 'PARTIAL');
+  assert.equal(emiBill.data.emi.financeCompany, 'Bajaj');
+  assert.equal(emiBill.data.emi.disbursed, false);
+
+  // Cashier cannot record finance disbursement
+  const cashierDisb = await req(
+    'PUT',
+    `/sales/invoice/${emiBill.data.id}/disbursement`,
+    { amount: 59000, markSettled: true },
+    cashierToken
+  );
+  assert.equal(cashierDisb.status, 403);
+
+  // Owner records Bajaj disbursement later (with Rs. 1000 dealer fee/deduction)
+  const ownerDisb = await req(
+    'PUT',
+    `/sales/invoice/${emiBill.data.id}/disbursement`,
+    { amount: 59000, reference: 'BJF-UTR-7788', markSettled: true },
+    elecToken
+  );
+  assert.equal(ownerDisb.status, 200);
+  assert.equal(ownerDisb.data.emi.disbursed, true);
+  assert.equal(ownerDisb.data.emi.disbursementAmount, 59000);
+  assert.equal(ownerDisb.data.emi.dealerDeduction, 1000);
+  assert.equal(ownerDisb.data.status, 'PAID');
+  assert.equal(ownerDisb.data.balance, 0);
 });
