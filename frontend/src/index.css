@@ -1641,38 +1641,41 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
 
 .table-responsive {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-radius: var(--radius);
-  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.06), 0 8px 10px -6px rgba(15, 23, 42, 0.04);
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-sm);
 }
 
 .data-table {
   width: 100%;
   border-collapse: collapse;
   background: var(--card-bg);
-  border-radius: var(--radius);
-  overflow: hidden;
-  border: 1px solid #cbd5e1;
 }
 
 .data-table th {
   text-align: left;
-  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-  padding: 14px 18px;
-  font-size: 0.76rem;
+  background: #f8fafc;
+  padding: 10px 12px;
+  font-size: 0.72rem;
   text-transform: uppercase;
   color: var(--muted);
-  letter-spacing: 0.06em;
-  font-weight: 800;
-  border-bottom: 1.5px solid #e2e8f0;
+  letter-spacing: 0.05em;
+  font-weight: 700;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .data-table td {
-  padding: 14px 18px;
+  padding: 10px 12px;
   border-top: 1px solid #f1f5f9;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   color: var(--text);
-  transition: background 0.15s ease;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
 }
 
 .data-table tbody tr:hover {
@@ -1681,8 +1684,17 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
 
 .actions-cell {
   display: flex;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.actions-cell .btn-small {
+  padding: 5px 8px;
+  font-size: 0.76rem;
+  gap: 4px;
+  border-radius: 6px;
 }
 
 .link-invoice-btn {
@@ -1693,7 +1705,8 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
   font-family: inherit;
   cursor: pointer;
   padding: 0;
-  font-size: 0.88rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
 }
 
 .link-invoice-btn:hover { text-decoration: underline; }
@@ -1728,7 +1741,7 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
 }
 
 .items-summary-cell {
-  max-width: 200px;
+  max-width: 155px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

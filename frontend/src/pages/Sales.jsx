@@ -1052,17 +1052,17 @@ export default function Sales() {
                             #{inv.invoiceNumber || inv.id.slice(0, 8)}
                           </button>
                         </td>
-                        <td>{new Date(inv.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
-                        <td>
-                          <div><strong>{inv.customerName}</strong></div>
+                        <td style={{ whiteSpace: 'nowrap' }}>{new Date(inv.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
+                        <td style={{ maxWidth: '150px' }}>
+                          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><strong>{inv.customerName}</strong></div>
                           {inv.customerPhone && <div className="small-text muted">{inv.customerPhone}</div>}
                         </td>
                         <td className="items-summary-cell" title={itemsSummary}>
-                          {itemsSummary.length > 35 ? `${itemsSummary.slice(0, 35)}...` : itemsSummary || '1 item'}
+                          {itemsSummary || '1 item'}
                         </td>
-                        <td className="text-right font-bold">{formatCurrency(inv.grandTotal, currency)}</td>
-                        <td className="text-right text-success">{formatCurrency(inv.amountPaid, currency)}</td>
-                        <td className="text-right">
+                        <td className="text-right font-bold" style={{ whiteSpace: 'nowrap' }}>{formatCurrency(inv.grandTotal, currency)}</td>
+                        <td className="text-right text-success" style={{ whiteSpace: 'nowrap' }}>{formatCurrency(inv.amountPaid, currency)}</td>
+                        <td className="text-right" style={{ whiteSpace: 'nowrap' }}>
                           {inv.balance > 0 ? (
                             <span className="text-danger font-bold">{formatCurrency(inv.balance, currency)}</span>
                           ) : (
@@ -1091,7 +1091,7 @@ export default function Sales() {
 
                           <button
                             type="button"
-                            className="btn btn-small"
+                            className="btn btn-small btn-outline"
                             onClick={() => setSelectedInvoice(inv)}
                             title="View Full Bill & Payments"
                           >
