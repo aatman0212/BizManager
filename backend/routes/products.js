@@ -45,6 +45,20 @@ function generateSKU(name, category) {
   return `${catCode}-${nameCode}-${rand}`;
 }
 
+// POST /api/products/sync-cloud - refresh products & stockLogs from cloud DB if enabled
+router.post('/sync-cloud', requireRole('OWNER', 'MANAGER'), async (req, res) => {
+  try {
+    if (typeof db.refreshCollectionsFromCloud === 'function' && db.isCloudEnabled?.()) {
+      await db.refreshCollectionsFromCloud(['products', 'stockLogs']);
+    }
+    const products = db.get('products').filter({ businessId: req.user.businessId }).value() || [];
+    res.json({ synced: true, count: products.length });
+  } catch (err) {
+    console.error('[PRODUCTS SYNC ERROR]:', err.message);
+    res.status(500).json({ message: 'Failed to sync cloud inventory.' });
+  }
+});
+
 // GET /api/products (supports ?search=, ?category=, ?lowStockOnly=true)
 router.get('/', (req, res) => {
   const { search, category, lowStockOnly } = req.query;

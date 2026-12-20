@@ -84,6 +84,9 @@ export default function Products() {
   const loadProductsAndLogs = async () => {
     setLoading(true);
     try {
+      if (canManageStock) {
+        await api.post('/products/sync-cloud').catch(() => {});
+      }
       const [prodRes, logsRes, bizRes] = await Promise.all([
         api.get('/products'),
         canManageStock ? api.get('/products/stock-logs') : Promise.resolve({ data: [] }),

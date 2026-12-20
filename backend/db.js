@@ -233,8 +233,43 @@ async function initCloudStore() {
   return true;
 }
 
+async function refreshCollectionsFromCloud(collections = ['products', 'stockLogs']) {
+  if (!cloudEnabled || !cloudPool) return false;
+  await flushCloudStore();
+
+  const validKeys = collections.filter((k) => Object.prototype.hasOwnProperty.call(DEFAULT_COLLECTIONS, k));
+  if (validKeys.length === 0) return false;
+
+  const ids = validKeys.map((k) => `col:${k}`);
+  const placeholders = ids.map(() => '?').join(', ');
+  const [rows] = await cloudPool.query(
+    `SELECT id, payload FROM bizmanager_state WHERE id IN (${placeholders})`,
+    ids
+  );
+
+  if (rows && rows.length > 0) {
+    const state = db.getState();
+    for (const row of rows) {
+      const colName = String(row.id || '').replace(/^col:/, '');
+      if (Object.prototype.hasOwnProperty.call(DEFAULT_COLLECTIONS, colName)) {
+        try {
+          const parsed = JSON.parse(row.payload);
+          state[colName] = Array.isArray(parsed) ? parsed : [];
+          lastSerializedCols.set(colName, row.payload);
+        } catch {
+          // Ignore malformed JSON row
+        }
+      }
+    }
+    db.setState(state);
+    originalWrite();
+  }
+  return true;
+}
+
 db.initCloudStore = initCloudStore;
 db.flushCloudStore = flushCloudStore;
+db.refreshCollectionsFromCloud = refreshCollectionsFromCloud;
 db.parseMysqlConfig = parseMysqlConfig;
 db.isCloudEnabled = () => cloudEnabled;
 
