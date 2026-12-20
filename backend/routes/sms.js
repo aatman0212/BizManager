@@ -104,8 +104,9 @@ router.post('/send', async (req, res) => {
         status = 'DELIVERED';
       }
     } catch (err) {
+      console.error('[SMS GATEWAY ERROR]', err);
       status = 'FAILED';
-      errorDetail = err.message;
+      errorDetail = 'SMS gateway request failed.';
     }
   } else if (smsConfig.provider === 'fast2sms' && smsConfig.fast2smsApiKey) {
     try {
@@ -132,8 +133,9 @@ router.post('/send', async (req, res) => {
         errorDetail = f2Data.message?.[0] || 'Fast2SMS dispatch error';
       }
     } catch (err) {
+      console.error('[SMS GATEWAY ERROR]', err);
       status = 'FAILED';
-      errorDetail = err.message;
+      errorDetail = 'SMS gateway request failed.';
     }
   } else {
     // Simulator Mode (Instant local success with delivery logging)

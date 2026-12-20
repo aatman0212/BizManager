@@ -9,9 +9,9 @@ import {
   Eye,
   EyeOff,
   ArrowRight,
-  Zap,
+  ReceiptText,
   CheckCircle2,
-  Sparkles
+  FileText
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -51,47 +51,45 @@ export default function Signup() {
 
   return (
     <div className="auth-container">
-      {/* Left Branding Showcase Hero */}
+      {/* Left Branding Panel */}
       <div className="auth-hero-panel">
-        <div className="auth-hero-glow"></div>
         <div className="auth-hero-content">
           <div className="auth-brand-badge">
             <div className="brand-logo-icon">
-              <Store size={22} />
+              <Store size={20} />
             </div>
             <span className="brand-name">BizManager</span>
-            <span className="brand-version">PRO</span>
           </div>
 
           <h1 className="auth-hero-title">
-            Empower Your Business with Modern Records & Billing.
+            Set up your store workspace in minutes.
           </h1>
           <p className="auth-hero-subtitle">
-            Get started in under 60 seconds. Set up your business profile, customize your invoice branding, and start issuing professional bills immediately.
+            Configure your business details, tax rates, and UPI ID once, then start billing customers and tracking stock right away.
           </p>
 
           <div className="auth-feature-list">
             <div className="auth-feature-item">
-              <div className="feature-icon-wrap"><Zap size={16} /></div>
+              <div className="feature-icon-wrap"><ReceiptText size={16} /></div>
               <div>
-                <strong>Zero Configuration Needed</strong>
-                <p>Instant activation with full POS billing, inventory, and customer ledger.</p>
+                <strong>Ready Out of the Box</strong>
+                <p>Full POS counter, stock ledger, and supplier tracking included from day one.</p>
               </div>
             </div>
 
             <div className="auth-feature-item">
               <div className="feature-icon-wrap"><CheckCircle2 size={16} /></div>
               <div>
-                <strong>1-Click Payment Reminders</strong>
-                <p>Keep your cash flow healthy with instant SMS payment reminders.</p>
+                <strong>Dues &amp; Payment Tracking</strong>
+                <p>Record partial payments, collect via UPI, and send balance reminders.</p>
               </div>
             </div>
 
             <div className="auth-feature-item">
-              <div className="feature-icon-wrap"><Sparkles size={16} /></div>
+              <div className="feature-icon-wrap"><FileText size={16} /></div>
               <div>
-                <strong>Downloadable PDF Invoices</strong>
-                <p>Print or download customized tax invoices with business details & logo.</p>
+                <strong>GST PDF &amp; Thermal Receipts</strong>
+                <p>Print or export clean tax invoices with your store details and branding.</p>
               </div>
             </div>
           </div>

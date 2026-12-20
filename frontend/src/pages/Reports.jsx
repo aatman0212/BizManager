@@ -15,6 +15,7 @@ import {
   FileText
 } from 'lucide-react';
 import api from '../api';
+import BusinessCopilot from '../components/BusinessCopilot';
 
 export default function Reports() {
   const [activeTab, setActiveTab] = useState('pnl'); // 'pnl' | 'gst' | 'backup'
@@ -182,6 +183,8 @@ export default function Reports() {
         </div>
       )}
 
+      <BusinessCopilot title="AI Financial & Profit Copilot" />
+
       {/* Tabs */}
       <div className="tab-navigation">
         <button
@@ -266,7 +269,7 @@ export default function Reports() {
           {/* Detailed Financial Breakdown Table */}
           <div className="dashboard-section-card mt-4">
             <div className="dashboard-section-header">
-              <h3>📈 Itemized Profit & Loss Ledger</h3>
+              <h3>Itemized Profit &amp; Loss Ledger</h3>
               <span className="badge badge-primary">Net Profit Margin: {pnlData.profitMargin || 0}%</span>
             </div>
 
@@ -343,7 +346,7 @@ export default function Reports() {
 
           {/* Tax Slab Summary Table */}
           <div className="dashboard-section-card mt-4">
-            <h3>📊 Tax Slab Summary Breakdown</h3>
+            <h3>Tax Slab Summary Breakdown</h3>
             <div className="table-responsive mt-3">
               <table className="data-table">
                 <thead>

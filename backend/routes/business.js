@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { syncBusiness } = require('../mysql_sync');
+const { requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -13,8 +14,8 @@ router.get('/profile', (req, res) => {
     return res.status(404).json({ message: 'Business not found.' });
   }
 
-  // Do not expose password hash
   const { password, ...safeData } = business;
+  const isOwner = req.user.role === 'OWNER';
   res.json({
     id: safeData.id,
     businessName: safeData.businessName || 'My Business',
@@ -28,20 +29,23 @@ router.get('/profile', (req, res) => {
     thermalPrintWidth: safeData.thermalPrintWidth || '80mm',
     invoicePrefix: safeData.invoicePrefix || 'INV',
     invoiceNotes: safeData.invoiceNotes || 'Thank you for your business! Items once sold can be exchanged within 7 days.',
-    smsConfig: safeData.smsConfig || {
-      provider: 'simulator',
-      twilioSid: '',
-      twilioAuthToken: '',
-      twilioFrom: '',
-      fast2smsApiKey: '',
-      senderId: 'BIZMAN'
-    },
+    // Hide third-party SMS credentials from non-owner staff
+    smsConfig: isOwner
+      ? safeData.smsConfig || {
+          provider: 'simulator',
+          twilioSid: '',
+          twilioAuthToken: '',
+          twilioFrom: '',
+          fast2smsApiKey: '',
+          senderId: 'BIZMAN'
+        }
+      : { provider: safeData.smsConfig?.provider || 'simulator' },
     createdAt: safeData.createdAt
   });
 });
 
-// PUT /api/business/profile - update business details
-router.put('/profile', (req, res) => {
+// PUT /api/business/profile - update business details (OWNER only)
+router.put('/profile', requireRole('OWNER'), (req, res) => {
   const businessId = req.user.businessId;
   const business = db.get('businesses').find({ id: businessId }).value();
 
@@ -63,18 +67,25 @@ router.put('/profile', (req, res) => {
     smsConfig
   } = req.body;
 
+  if (businessName !== undefined && (typeof businessName !== 'string' || !businessName.trim())) {
+    return res.status(400).json({ message: 'Business name must be a non-empty string.' });
+  }
+  if (mobile !== undefined && (typeof mobile !== 'string' || !mobile.trim())) {
+    return res.status(400).json({ message: 'Contact mobile must be a non-empty string.' });
+  }
+
   const updatedFields = {};
-  if (businessName !== undefined) updatedFields.businessName = businessName.trim();
-  if (ownerName !== undefined) updatedFields.ownerName = ownerName.trim();
-  if (mobile !== undefined) updatedFields.mobile = mobile.trim();
-  if (address !== undefined) updatedFields.address = address.trim();
-  if (gstin !== undefined) updatedFields.gstin = gstin.trim().toUpperCase();
-  if (currency !== undefined) updatedFields.currency = currency.trim();
-  if (upiId !== undefined) updatedFields.upiId = upiId.trim();
-  if (thermalPrintWidth !== undefined) updatedFields.thermalPrintWidth = thermalPrintWidth;
-  if (invoicePrefix !== undefined) updatedFields.invoicePrefix = invoicePrefix.trim().toUpperCase();
-  if (invoiceNotes !== undefined) updatedFields.invoiceNotes = invoiceNotes.trim();
-  if (smsConfig !== undefined) {
+  if (businessName !== undefined) updatedFields.businessName = businessName.trim().slice(0, 200);
+  if (ownerName !== undefined) updatedFields.ownerName = String(ownerName).trim().slice(0, 200);
+  if (mobile !== undefined) updatedFields.mobile = mobile.trim().slice(0, 32);
+  if (address !== undefined) updatedFields.address = String(address).trim().slice(0, 400);
+  if (gstin !== undefined) updatedFields.gstin = String(gstin).trim().toUpperCase().slice(0, 64);
+  if (currency !== undefined) updatedFields.currency = String(currency).trim().slice(0, 16);
+  if (upiId !== undefined) updatedFields.upiId = String(upiId).trim().slice(0, 128);
+  if (thermalPrintWidth !== undefined) updatedFields.thermalPrintWidth = thermalPrintWidth === '58mm' ? '58mm' : '80mm';
+  if (invoicePrefix !== undefined) updatedFields.invoicePrefix = String(invoicePrefix).trim().toUpperCase().slice(0, 32) || 'INV';
+  if (invoiceNotes !== undefined) updatedFields.invoiceNotes = String(invoiceNotes).trim().slice(0, 1000);
+  if (smsConfig !== undefined && typeof smsConfig === 'object' && !Array.isArray(smsConfig)) {
     updatedFields.smsConfig = {
       ...(business.smsConfig || {}),
       ...smsConfig
@@ -92,8 +103,8 @@ router.put('/profile', (req, res) => {
   res.json(safeData);
 });
 
-// POST /api/business/reset-data - Reset all transactional & entity data for a clean start
-router.post('/reset-data', async (req, res) => {
+// POST /api/business/reset-data - Reset all transactional & entity data for a clean start (OWNER only)
+router.post('/reset-data', requireRole('OWNER'), async (req, res) => {
   try {
     const businessId = req.user.businessId;
 
@@ -138,7 +149,8 @@ router.post('/reset-data', async (req, res) => {
 
     res.json({ message: 'Store data reset successfully. You now have a clean slate to set up your shop!' });
   } catch (err) {
-    res.status(500).json({ message: 'Failed to reset store data', error: err.message });
+    console.error('[BUSINESS RESET ERROR]', err);
+    res.status(500).json({ message: 'Failed to reset store data.' });
   }
 });
 

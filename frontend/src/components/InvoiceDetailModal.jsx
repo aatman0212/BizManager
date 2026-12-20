@@ -10,10 +10,17 @@ import {
   CreditCard,
   CheckCircle,
   Clock,
-  AlertCircle
+  AlertCircle,
+  Link2,
+  Copy,
+  Check,
+  ExternalLink,
+  RefreshCw,
+  RotateCcw
 } from 'lucide-react';
 import { downloadInvoicePDF, printInvoicePDF, printThermalReceipt, formatCurrency } from '../utils/pdfGenerator';
 import api from '../api';
+import { useAuth } from '../context/AuthContext';
 
 export default function InvoiceDetailModal({
   isOpen,
@@ -25,14 +32,118 @@ export default function InvoiceDetailModal({
 }) {
   if (!isOpen || !invoice) return null;
 
+  const { hasRole } = useAuth();
+  const canProcessReturn = hasRole('OWNER', 'MANAGER');
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('Cash');
   const [payNotes, setPayNotes] = useState('');
   const [paying, setPaying] = useState(false);
   const [showPayForm, setShowPayForm] = useState(false);
   const [error, setError] = useState('');
+  const [paymentLink, setPaymentLink] = useState(null);
+  const [generatingLink, setGeneratingLink] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  // Sales Return / Credit Note state
+  const [showReturnForm, setShowReturnForm] = useState(false);
+  const [returnQuantities, setReturnQuantities] = useState({});
+  const [returnReason, setReturnReason] = useState('Customer returned item');
+  const [refundMethod, setRefundMethod] = useState('Cash');
+  const [returning, setReturning] = useState(false);
 
   const currency = business.currency || '₹';
+
+  // Compute remaining returnable quantity for each invoice item
+  const alreadyReturnedMap = {};
+  (invoice.returns || []).forEach((ret) => {
+    (ret.items || []).forEach((it) => {
+      const k = it.productId || `name:${(it.productName || '').toLowerCase()}`;
+      alreadyReturnedMap[k] = (alreadyReturnedMap[k] || 0) + Number(it.quantity || 0);
+    });
+  });
+
+  const returnableItems = (invoice.items || []).map((it, idx) => {
+    const k = it.productId || `name:${(it.productName || '').toLowerCase()}`;
+    const already = alreadyReturnedMap[k] || 0;
+    const remaining = Math.max(0, Number(it.quantity || 0) - already);
+    return { ...it, key: `${k}-${idx}`, remaining };
+  });
+  const hasReturnableItems = returnableItems.some((it) => it.remaining > 0);
+
+  const handleOpenReturnForm = () => {
+    const initial = {};
+    returnableItems.forEach((it) => {
+      initial[it.key] = 0;
+    });
+    setReturnQuantities(initial);
+    setReturnReason('Customer returned item');
+    setRefundMethod('Cash');
+    setShowReturnForm(true);
+    setError('');
+  };
+
+  const handleProcessReturn = async (e) => {
+    e.preventDefault();
+    const itemsToReturn = returnableItems
+      .map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        quantity: Number(returnQuantities[it.key] || 0)
+      }))
+      .filter((it) => it.quantity > 0);
+
+    if (itemsToReturn.length === 0) {
+      setError('Select at least 1 unit to return.');
+      return;
+    }
+
+    setReturning(true);
+    setError('');
+    try {
+      const res = await api.post(`/sales/invoice/${invoice.id}/return`, {
+        items: itemsToReturn,
+        reason: returnReason.trim() || 'Customer return',
+        refundMethod
+      });
+      setShowReturnForm(false);
+      if (onInvoiceUpdated && res.data?.invoice) {
+        onInvoiceUpdated(res.data.invoice);
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to process sales return.');
+    } finally {
+      setReturning(false);
+    }
+  };
+
+  const handleGeneratePaymentLink = async () => {
+    setGeneratingLink(true);
+    setError('');
+    try {
+      const res = await api.post('/payments/link', { invoiceId: invoice.id });
+      setPaymentLink(res.data);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to generate payment link.');
+    } finally {
+      setGeneratingLink(false);
+    }
+  };
+
+  const handleCopyPaymentLink = () => {
+    if (!paymentLink?.paymentUrl) return;
+    navigator.clipboard.writeText(paymentLink.paymentUrl);
+    setLinkCopied(true);
+    setTimeout(() => setLinkCopied(false), 2000);
+  };
+
+  const handleRefreshInvoiceStatus = async () => {
+    try {
+      const res = await api.get(`/sales/invoice/${invoice.id}`);
+      if (onInvoiceUpdated) onInvoiceUpdated(res.data);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Unable to refresh invoice status.');
+    }
+  };
 
   const handleRecordPayment = async (e) => {
     e.preventDefault();
@@ -61,6 +172,12 @@ export default function InvoiceDetailModal({
 
   const getStatusBadge = (status, balance) => {
     const s = status || (balance <= 0 ? 'PAID' : 'UNPAID');
+    if (s === 'RETURNED') {
+      return <span className="badge badge-info"><RotateCcw size={12} /> RETURNED</span>;
+    }
+    if (s === 'PARTIAL_RETURN') {
+      return <span className="badge badge-warning"><RotateCcw size={12} /> PARTIAL RETURN</span>;
+    }
     if (s === 'PAID') {
       return <span className="badge badge-success"><CheckCircle size={12} /> PAID</span>;
     }
@@ -142,7 +259,155 @@ export default function InvoiceDetailModal({
                 <IndianRupee size={15} /> Record Payment
               </button>
             )}
+
+            {invoice.balance > 0 && (
+              <button
+                className="btn btn-secondary"
+                onClick={handleGeneratePaymentLink}
+                disabled={generatingLink}
+                title="Create a shareable online payment link"
+              >
+                <Link2 size={15} /> {generatingLink ? 'Creating Link...' : 'Payment Link'}
+              </button>
+            )}
+
+            {canProcessReturn && hasReturnableItems && !showReturnForm && (
+              <button
+                className="btn btn-outline"
+                onClick={handleOpenReturnForm}
+                title="Return items and issue a Credit Note"
+              >
+                <RotateCcw size={15} /> Return Items
+              </button>
+            )}
           </div>
+
+          {/* Inline Sales Return / Credit Note Form */}
+          {showReturnForm && (
+            <form className="quick-pay-card" style={{ background: '#fff7ed', borderColor: '#fed7aa' }} onSubmit={handleProcessReturn}>
+              <h4 style={{ margin: '0 0 8px 0', color: '#9a3412' }}>
+                <RotateCcw size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                Issue Credit Note / Sales Return
+              </h4>
+              {error && <div className="alert alert-error">{error}</div>}
+              <div className="table-responsive mb-2">
+                <table className="data-table compact-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th className="text-center">Returnable</th>
+                      <th className="text-center">Return Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {returnableItems.filter((it) => it.remaining > 0).map((it) => (
+                      <tr key={it.key}>
+                        <td><strong>{it.productName}</strong></td>
+                        <td className="text-center">{it.remaining}</td>
+                        <td className="text-center">
+                          <input
+                            type="number"
+                            min="0"
+                            max={it.remaining}
+                            value={returnQuantities[it.key] ?? 0}
+                            onChange={(e) =>
+                              setReturnQuantities({
+                                ...returnQuantities,
+                                [it.key]: Math.max(0, Math.min(it.remaining, Number(e.target.value) || 0))
+                              })
+                            }
+                            style={{ width: 70, textAlign: 'center', padding: '4px 6px' }}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="form-row">
+                <input
+                  type="text"
+                  placeholder="Return reason (e.g. Defective, Size issue)"
+                  value={returnReason}
+                  onChange={(e) => setReturnReason(e.target.value)}
+                  required
+                />
+                <select value={refundMethod} onChange={(e) => setRefundMethod(e.target.value)}>
+                  <option value="Cash">Refund via Cash</option>
+                  <option value="UPI">Refund via UPI</option>
+                  <option value="Card">Refund via Card</option>
+                  <option value="Credit Note">Store Credit / Balance Adj.</option>
+                </select>
+              </div>
+              <div className="form-actions mt-2">
+                <button type="submit" className="btn btn-primary" disabled={returning}>
+                  {returning ? 'Processing...' : 'Confirm Return & Restore Stock'}
+                </button>
+                <button type="button" className="btn btn-outline" onClick={() => setShowReturnForm(false)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Shareable Online Payment Link Card */}
+          {paymentLink && invoice.balance > 0 && (
+            <div className="quick-pay-card" style={{ background: '#eff6ff', borderColor: '#bfdbfe' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+                <h4 style={{ margin: 0, color: '#1e40af' }}>
+                  <Link2 size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                  Online Payment Link ({paymentLink.provider === 'razorpay' ? 'Razorpay' : 'Hosted Checkout'})
+                </h4>
+                <button
+                  type="button"
+                  className="btn btn-small btn-outline"
+                  onClick={handleRefreshInvoiceStatus}
+                  title="Check if customer completed payment"
+                >
+                  <RefreshCw size={12} /> Refresh Status
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  type="text"
+                  readOnly
+                  value={paymentLink.paymentUrl}
+                  style={{ flex: 1, minWidth: 220, background: '#fff' }}
+                />
+                <button type="button" className="btn btn-small btn-primary" onClick={handleCopyPaymentLink}>
+                  {linkCopied ? <><Check size={13} /> Copied</> : <><Copy size={13} /> Copy</>}
+                </button>
+                <a
+                  href={paymentLink.paymentUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-small btn-secondary"
+                >
+                  <ExternalLink size={13} /> Open
+                </a>
+                {onOpenSMS && (
+                  <button
+                    type="button"
+                    className="btn btn-small btn-sms"
+                    onClick={() => {
+                      onClose();
+                      onOpenSMS(
+                        {
+                          id: invoice.customerId,
+                          name: invoice.customerName,
+                          phone: invoice.customerPhone,
+                          totalBalance: invoice.balance
+                        },
+                        { ...invoice, paymentUrl: paymentLink.paymentUrl }
+                      );
+                    }}
+                  >
+                    <MessageSquare size={13} /> Send Link
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Inline Payment Form */}
           {showPayForm && (
@@ -201,6 +466,9 @@ export default function InvoiceDetailModal({
               <div className="meta-card-content">
                 <div><strong>Initial Payment Mode:</strong> {invoice.paymentMethod || 'Cash'}</div>
                 <div><strong>Invoice Date:</strong> {new Date(invoice.date).toLocaleString('en-IN')}</div>
+                {invoice.createdBy?.name && (
+                  <div><strong>Billed By:</strong> {invoice.createdBy.name} ({invoice.createdBy.role})</div>
+                )}
                 {invoice.dueDate && (
                   <div><strong>Due Date:</strong> {new Date(invoice.dueDate).toLocaleDateString('en-IN')}</div>
                 )}
@@ -266,8 +534,14 @@ export default function InvoiceDetailModal({
                 <span>Grand Total:</span>
                 <span>{formatCurrency(invoice.grandTotal, currency)}</span>
               </div>
+              {Number(invoice.returnedTotal || 0) > 0 && (
+                <div className="summary-row text-danger">
+                  <span>Returned / Credit Notes:</span>
+                  <span>-{formatCurrency(invoice.returnedTotal, currency)}</span>
+                </div>
+              )}
               <div className="summary-row">
-                <span>Total Paid:</span>
+                <span>Total Paid (Net):</span>
                 <span className="text-success font-bold">{formatCurrency(invoice.amountPaid, currency)}</span>
               </div>
               <div className="summary-row summary-balance-row">
@@ -287,14 +561,41 @@ export default function InvoiceDetailModal({
                 {invoice.paymentHistory.map((p, idx) => (
                   <div className="payment-history-item" key={p.id || idx}>
                     <div className="payment-history-left">
-                      <span className="badge badge-success"><CheckCircle size={11} /> {p.method || 'Payment'}</span>
+                      <span className={`badge ${Number(p.amount) < 0 ? 'badge-warning' : 'badge-success'}`}>
+                        {Number(p.amount) < 0 ? <RotateCcw size={11} /> : <CheckCircle size={11} />} {p.method || 'Payment'}
+                      </span>
                       <span className="payment-history-date">
                         {new Date(p.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
                       </span>
                       {p.notes && <span className="payment-history-notes">• {p.notes}</span>}
                     </div>
-                    <div className="payment-history-amount">
-                      {formatCurrency(p.amount, currency)}
+                    <div className={`payment-history-amount ${Number(p.amount) < 0 ? 'text-danger' : ''}`}>
+                      {Number(p.amount) < 0 ? `-${formatCurrency(Math.abs(p.amount), currency)}` : formatCurrency(p.amount, currency)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Credit Notes / Sales Returns Audit */}
+          {invoice.returns && invoice.returns.length > 0 && (
+            <div className="payment-history-section mt-4">
+              <h4>Credit Notes &amp; Returns ({invoice.returns.length})</h4>
+              <div className="payment-history-list">
+                {invoice.returns.map((ret) => (
+                  <div className="payment-history-item" key={ret.id} style={{ background: '#fff7ed', borderColor: '#fed7aa' }}>
+                    <div className="payment-history-left">
+                      <span className="badge badge-warning"><RotateCcw size={11} /> {ret.creditNoteNumber}</span>
+                      <span className="payment-history-date">
+                        {new Date(ret.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
+                      </span>
+                      <span className="payment-history-notes">
+                        • {(ret.items || []).map((i) => `${i.productName} x${i.quantity}`).join(', ')} ({ret.reason})
+                      </span>
+                    </div>
+                    <div className="payment-history-amount text-danger">
+                      -{formatCurrency(ret.amount, currency)}
                     </div>
                   </div>
                 ))}

@@ -5,7 +5,8 @@
   "main": "backend/server.js",
   "scripts": {
     "start": "node backend/server.js",
-    "test": "node backend/test_api.js",
+    "test": "node --test backend/tests/*.test.js",
+    "test:live": "node backend/test_api.js",
     "build": "cd frontend && npm run build",
     "dev": "cd frontend && npm run dev",
     "dev:backend": "cd backend && npm run dev"

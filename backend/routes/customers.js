@@ -125,15 +125,22 @@ router.put('/:id', (req, res) => {
   if (!customer) return res.status(404).json({ message: 'Customer not found.' });
 
   const { name, phone, email, address, gstin, notes } = req.body;
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    return res.status(400).json({ message: 'Customer name must be a non-empty string.' });
+  }
+  if (phone !== undefined && (typeof phone !== 'string' || !phone.trim())) {
+    return res.status(400).json({ message: 'Customer phone must be a non-empty string.' });
+  }
+
   db.get('customers')
     .find({ id: req.params.id, businessId })
     .assign({
-      name: name !== undefined ? name.trim() : customer.name,
-      phone: phone !== undefined ? phone.trim() : customer.phone,
-      email: email !== undefined ? email.trim() : (customer.email || ''),
-      address: address !== undefined ? address.trim() : (customer.address || ''),
-      gstin: gstin !== undefined ? gstin.trim().toUpperCase() : (customer.gstin || ''),
-      notes: notes !== undefined ? notes.trim() : (customer.notes || '')
+      name: name !== undefined ? name.trim().slice(0, 200) : customer.name,
+      phone: phone !== undefined ? phone.trim().slice(0, 32) : customer.phone,
+      email: email !== undefined ? String(email).trim().slice(0, 200) : (customer.email || ''),
+      address: address !== undefined ? String(address).trim().slice(0, 400) : (customer.address || ''),
+      gstin: gstin !== undefined ? String(gstin).trim().toUpperCase().slice(0, 64) : (customer.gstin || ''),
+      notes: notes !== undefined ? String(notes).trim().slice(0, 500) : (customer.notes || '')
     })
     .write();
 
@@ -247,7 +254,8 @@ router.post('/:id/pay', (req, res) => {
       customer: enrichCustomer(updatedCustomer, businessId)
     });
   } catch (err) {
-    res.status(500).json({ message: 'Error recording customer payment', error: err.message });
+    console.error('[CUSTOMER PAYMENT ERROR]', err);
+    res.status(500).json({ message: 'Error recording customer payment.' });
   }
 });
 

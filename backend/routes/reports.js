@@ -3,6 +3,9 @@ const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const auth = require('../middleware/auth');
+const { requireRole } = auth;
+
+const MAX_IMPORT_ROWS = 2000;
 
 // GET /api/reports/pnl - Real-time Profit & Loss statement
 router.get('/pnl', auth, (req, res) => {
@@ -26,16 +29,28 @@ router.get('/pnl', auth, (req, res) => {
       expenses = expenses.filter((e) => new Date(e.date) <= end);
     }
 
-    // 1. Total Revenue (Sales)
-    const totalSalesRevenue = invoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0);
+    // 1. Total Revenue (Sales net of credit-note returns)
+    const totalSalesRevenue = invoices.reduce(
+      (sum, inv) => sum + Math.max(0, (Number(inv.grandTotal) || 0) - (Number(inv.returnedTotal) || 0)),
+      0
+    );
+    const totalReturned = invoices.reduce((sum, inv) => sum + (Number(inv.returnedTotal) || 0), 0);
     const totalDiscountGiven = invoices.reduce((sum, inv) => sum + (Number(inv.discountTotal) || 0), 0);
     const totalTaxCollected = invoices.reduce((sum, inv) => sum + (Number(inv.taxTotal) || 0), 0);
 
-    // 2. Cost of Goods Sold (COGS) based on sold items cost price
+    // 2. Cost of Goods Sold (COGS) based on sold items minus returned quantities
     let totalCOGS = 0;
     let totalItemsSold = 0;
 
     invoices.forEach((inv) => {
+      const returnedQtyMap = {};
+      (inv.returns || []).forEach((ret) => {
+        (ret.items || []).forEach((ri) => {
+          const rk = ri.productId || `name:${(ri.productName || '').toLowerCase()}`;
+          returnedQtyMap[rk] = (returnedQtyMap[rk] || 0) + Number(ri.quantity || 0);
+        });
+      });
+
       if (Array.isArray(inv.items)) {
         inv.items.forEach((item) => {
           const prod = products.find(
@@ -45,9 +60,13 @@ router.get('/pnl', auth, (req, res) => {
               (item.productName && p.name && p.name.toLowerCase() === item.productName.toLowerCase())
           );
           const cost = prod ? (Number(prod.costPrice) || 0) : (Number(item.costPrice) || Number(item.unitCost) || 0);
-          const qty = Number(item.quantity !== undefined ? item.quantity : (item.qty !== undefined ? item.qty : 1)) || 1;
-          totalCOGS += cost * qty;
-          totalItemsSold += qty;
+          const origQty = Number(item.quantity !== undefined ? item.quantity : (item.qty !== undefined ? item.qty : 1)) || 1;
+          const rk = item.productId || `name:${(item.productName || '').toLowerCase()}`;
+          const retQty = returnedQtyMap[rk] || 0;
+          const netQty = Math.max(0, origQty - retQty);
+          returnedQtyMap[rk] = Math.max(0, retQty - origQty);
+          totalCOGS += cost * netQty;
+          totalItemsSold += netQty;
         });
       }
     });
@@ -77,7 +96,8 @@ router.get('/pnl', auth, (req, res) => {
       expenseCount: expenses.length
     });
   } catch (err) {
-    res.status(500).json({ message: 'Error calculating P&L statement', error: err.message });
+    console.error('[REPORTS PNL ERROR]', err);
+    res.status(500).json({ message: 'Error calculating P&L statement.' });
   }
 });
 
@@ -144,7 +164,8 @@ router.get('/gst', auth, (req, res) => {
       invoices: invoiceEntries
     });
   } catch (err) {
-    res.status(500).json({ message: 'Error generating GST report', error: err.message });
+    console.error('[REPORTS GST ERROR]', err);
+    res.status(500).json({ message: 'Error generating GST report.' });
   }
 });
 
@@ -187,7 +208,8 @@ router.get('/export/csv/:type', auth, (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(csvContent);
   } catch (err) {
-    res.status(500).json({ message: 'Error exporting CSV', error: err.message });
+    console.error('[REPORTS CSV EXPORT ERROR]', err);
+    res.status(500).json({ message: 'Error exporting CSV.' });
   }
 });
 
@@ -200,10 +222,16 @@ router.post('/import/csv/:type', auth, (req, res) => {
     if (!csvData || typeof csvData !== 'string') {
       return res.status(400).json({ message: 'CSV data string is required in request body.' });
     }
+    if (csvData.length > 2 * 1024 * 1024) {
+      return res.status(400).json({ message: 'CSV data exceeds the 2MB size limit.' });
+    }
 
     const lines = csvData.trim().split('\n');
     if (lines.length <= 1) {
       return res.status(400).json({ message: 'CSV file contains no data rows.' });
+    }
+    if (lines.length - 1 > MAX_IMPORT_ROWS) {
+      return res.status(400).json({ message: `CSV import is limited to ${MAX_IMPORT_ROWS} rows per batch.` });
     }
 
     let importedCount = 0;
@@ -212,19 +240,24 @@ router.post('/import/csv/:type', auth, (req, res) => {
       for (let i = 1; i < lines.length; i++) {
         const row = lines[i].split(',').map((f) => f.replace(/^"|"$/g, '').trim());
         if (row[0]) {
+          const costPrice = Number.isFinite(parseFloat(row[4])) ? Math.max(0, parseFloat(row[4])) : 0;
+          const price = Number.isFinite(parseFloat(row[5])) ? Math.max(0, parseFloat(row[5])) : 0;
+          const quantity = Number.isFinite(parseInt(row[6], 10)) ? Math.max(0, parseInt(row[6], 10)) : 0;
+          const lowStockThreshold = Number.isFinite(parseInt(row[7], 10)) ? Math.max(0, parseInt(row[7], 10)) : 5;
+
           const newProduct = {
             id: uuidv4(),
             businessId: req.businessId,
-            name: row[0],
-            sku: row[1] || `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
-            category: row[2] || 'General',
-            unit: row[3] || 'pcs',
-            costPrice: parseFloat(row[4]) || 0,
-            price: parseFloat(row[5]) || 0,
-            quantity: parseInt(row[6], 10) || 0,
-            lowStockThreshold: parseInt(row[7], 10) || 5,
-            batchNo: row[8] || '',
-            expiryDate: row[9] || '',
+            name: row[0].slice(0, 200),
+            sku: (row[1] || `SKU-${Math.floor(1000 + Math.random() * 9000)}`).slice(0, 64),
+            category: (row[2] || 'General').slice(0, 100),
+            unit: (row[3] || 'pcs').slice(0, 24),
+            costPrice,
+            price,
+            quantity,
+            lowStockThreshold,
+            batchNo: (row[8] || '').slice(0, 64),
+            expiryDate: (row[9] || '').slice(0, 32),
             createdAt: new Date().toISOString()
           };
           db.get('products').push(newProduct).write();
@@ -238,12 +271,12 @@ router.post('/import/csv/:type', auth, (req, res) => {
           const newCustomer = {
             id: uuidv4(),
             businessId: req.businessId,
-            name: row[0],
-            phone: row[1],
-            email: row[2] || '',
-            address: row[3] || '',
-            gstin: row[4] || '',
-            notes: row[5] || '',
+            name: row[0].slice(0, 200),
+            phone: row[1].slice(0, 32),
+            email: (row[2] || '').slice(0, 200),
+            address: (row[3] || '').slice(0, 400),
+            gstin: (row[4] || '').slice(0, 64),
+            notes: (row[5] || '').slice(0, 500),
             createdAt: new Date().toISOString()
           };
           db.get('customers').push(newCustomer).write();
@@ -256,18 +289,25 @@ router.post('/import/csv/:type', auth, (req, res) => {
 
     res.json({ message: `Successfully imported ${importedCount} ${type} records!` });
   } catch (err) {
-    res.status(500).json({ message: 'Error importing CSV data', error: err.message });
+    console.error('[REPORTS CSV IMPORT ERROR]', err);
+    res.status(500).json({ message: 'Error importing CSV data.' });
   }
 });
 
-// GET /api/reports/backup - Download complete JSON database backup for this business
+// GET /api/reports/backup - Download sanitized JSON database backup for this business
 router.get('/backup', auth, (req, res) => {
   try {
     const businessId = req.businessId;
+    const rawBusiness = db.get('businesses').find({ id: businessId }).value() || {};
+    const { password: _pwd, smsConfig, ...safeBusiness } = rawBusiness;
+    if (smsConfig) {
+      safeBusiness.smsConfig = { provider: smsConfig.provider || 'simulator' };
+    }
+
     const backupData = {
       version: '1.0',
       exportedAt: new Date().toISOString(),
-      business: db.get('businesses').find({ id: businessId }).value(),
+      business: safeBusiness,
       customers: db.get('customers').filter({ businessId }).value(),
       products: db.get('products').filter({ businessId }).value(),
       invoices: db.get('invoices').filter({ businessId }).value(),
@@ -282,28 +322,43 @@ router.get('/backup', auth, (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="bizmanager-backup-${new Date().toISOString().slice(0, 10)}.json"`);
     res.send(JSON.stringify(backupData, null, 2));
   } catch (err) {
-    res.status(500).json({ message: 'Error generating database backup', error: err.message });
+    console.error('[REPORTS BACKUP ERROR]', err);
+    res.status(500).json({ message: 'Error generating database backup.' });
   }
 });
 
-// POST /api/reports/restore - Restore data from JSON backup
-router.post('/restore', auth, (req, res) => {
+// POST /api/reports/restore - Restore data from JSON backup (OWNER only)
+router.post('/restore', auth, requireRole('OWNER'), (req, res) => {
   try {
     const { backup } = req.body;
-    if (!backup || typeof backup !== 'object') {
+    if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
       return res.status(400).json({ message: 'Valid backup JSON object is required.' });
+    }
+
+    const collections = ['customers', 'products', 'invoices', 'expenses', 'suppliers', 'purchases', 'smsLogs', 'stockLogs'];
+    for (const col of collections) {
+      if (backup[col] !== undefined) {
+        if (!Array.isArray(backup[col])) {
+          return res.status(400).json({ message: `Backup field "${col}" must be an array.` });
+        }
+        if (backup[col].length > MAX_IMPORT_ROWS) {
+          return res.status(400).json({ message: `Backup collection "${col}" exceeds max ${MAX_IMPORT_ROWS} records.` });
+        }
+      }
     }
 
     const businessId = req.businessId;
 
-    // Restore collections safely by tagging to current businessId
+    // Restore collections safely scoped to current businessId & prevent cross-tenant ID collisions
     const restoreItems = (collectionName, items) => {
       if (Array.isArray(items)) {
-        // Clear existing items for this business
         db.get(collectionName).remove({ businessId }).write();
-        // Insert new items
         items.forEach((item) => {
-          db.get(collectionName).push({ ...item, businessId }).write();
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+          const existingForeign =
+            item.id && db.get(collectionName).find((r) => r.id === item.id && r.businessId !== businessId).value();
+          const safeId = typeof item.id === 'string' && item.id && !existingForeign ? item.id : uuidv4();
+          db.get(collectionName).push({ ...item, id: safeId, businessId }).write();
         });
       }
     };
@@ -319,7 +374,8 @@ router.post('/restore', auth, (req, res) => {
 
     res.json({ message: 'Database backup restored successfully!' });
   } catch (err) {
-    res.status(500).json({ message: 'Error restoring backup', error: err.message });
+    console.error('[REPORTS RESTORE ERROR]', err);
+    res.status(500).json({ message: 'Error restoring backup.' });
   }
 });
 

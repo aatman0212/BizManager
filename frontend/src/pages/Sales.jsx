@@ -18,19 +18,24 @@ import {
   Eye,
   Filter,
   RefreshCw,
-  Sparkles,
   ArrowRight,
-  CreditCard
+  CreditCard,
+  ScanLine,
+  X
 } from 'lucide-react';
 import api from '../api';
+import { useAuth } from '../context/AuthContext';
 import { downloadInvoicePDF, printInvoicePDF, printThermalReceipt, formatCurrency } from '../utils/pdfGenerator';
 import InvoiceDetailModal from '../components/InvoiceDetailModal';
 import SMSModal from '../components/SMSModal';
 import PaymentModal from '../components/PaymentModal';
 import ReceiptPromptModal from '../components/ReceiptPromptModal';
 import RecordPaymentModal from '../components/RecordPaymentModal';
+import BarcodeScannerModal from '../components/BarcodeScannerModal';
 
 export default function Sales() {
+  const { hasRole } = useAuth();
+  const canDeleteInvoice = hasRole('OWNER', 'MANAGER');
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'history' ? 'history' : 'pos';
 
@@ -83,6 +88,8 @@ export default function Sales() {
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [receiptPromptModal, setReceiptPromptModal] = useState({ isOpen: false, invoice: null });
   const [recordPaymentModal, setRecordPaymentModal] = useState({ isOpen: false, invoice: null });
+  const [showScanner, setShowScanner] = useState(false);
+  const [scanStatus, setScanStatus] = useState(null);
 
   const currency = businessProfile.currency || '₹';
 
@@ -136,7 +143,7 @@ export default function Sales() {
   const handleAddToCart = (product) => {
     if (product.quantity <= 0) {
       alert(`"${product.name}" is currently out of stock!`);
-      return;
+      return false;
     }
 
     const existingIndex = cart.findIndex((item) => item.productId === product.id);
@@ -144,12 +151,13 @@ export default function Sales() {
       const currentQty = cart[existingIndex].quantity;
       if (currentQty >= product.quantity) {
         alert(`Cannot add more than ${product.quantity} units (available stock).`);
-        return;
+        return false;
       }
       const updated = [...cart];
       updated[existingIndex].quantity += 1;
       updated[existingIndex].total = updated[existingIndex].quantity * updated[existingIndex].unitPrice;
       setCart(updated);
+      return true;
     } else {
       setCart([
         ...cart,
@@ -164,6 +172,7 @@ export default function Sales() {
           total: Number(product.price)
         }
       ]);
+      return true;
     }
   };
 
@@ -201,6 +210,33 @@ export default function Sales() {
     }
   };
 
+  // Match scanned SKU / Barcode / QR value and add straight to POS cart
+  const handleBarcodeScan = (rawCode) => {
+    const code = String(rawCode || '').trim().toLowerCase();
+    if (!code) return false;
+    const match = products.find(
+      (p) =>
+        (p.sku && p.sku.trim().toLowerCase() === code) ||
+        (p.id && p.id.toLowerCase() === code) ||
+        (p.name && p.name.trim().toLowerCase() === code)
+    );
+    if (match) {
+      const added = handleAddToCart(match);
+      if (added) {
+        setScanStatus({ type: 'success', text: `Scanned & added "${match.name}" (${match.sku || 'SKU'})` });
+        setTimeout(() => setScanStatus(null), 3000);
+        return true;
+      }
+      setScanStatus({ type: 'error', text: `"${match.name}" could not be added (stock limit reached).` });
+      setTimeout(() => setScanStatus(null), 3500);
+      return false;
+    }
+    setProductSearch(rawCode.trim());
+    setScanStatus({ type: 'error', text: `No product matched code "${rawCode.trim()}" — filtered catalog.` });
+    setTimeout(() => setScanStatus(null), 3500);
+    return false;
+  };
+
   // Financial calculations
   const rawCartTotal = useMemo(() => {
     return cart.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
@@ -235,8 +271,8 @@ export default function Sales() {
   }, [postDiscountTotal, rateNum, taxMode]);
 
   // Set full paid by default when grand total updates if user didn't enter custom
-  const effectiveAmountPaid = amountPaidInput === '' ? grandTotal : Number(amountPaidInput);
-  const balanceDue = Math.max(0, grandTotal - (Number(amountPaidInput) || 0));
+  const effectiveAmountPaid = amountPaidInput === '' ? grandTotal : Math.max(0, Math.min(grandTotal, Number(amountPaidInput) || 0));
+  const balanceDue = Math.max(0, grandTotal - effectiveAmountPaid);
 
   // Quick Customer Creation
   const handleQuickCustomerSubmit = async (e) => {
@@ -484,7 +520,7 @@ export default function Sales() {
             {/* Customer Selection Card */}
             <div className="pos-customer-card">
               <div className="card-title-row">
-                <span className="card-section-title">👤 Customer Information</span>
+                <span className="card-section-title">Customer Information</span>
                 <button
                   type="button"
                   className="btn btn-small btn-outline"
@@ -535,16 +571,39 @@ export default function Sales() {
 
             {/* Product Search & Category Filters */}
             <div className="pos-filter-bar">
-              <div className="search-wrap">
-                <Search size={16} className="search-icon" />
-                <input
-                  type="text"
-                  placeholder="Search products by name or SKU..."
-                  value={productSearch}
-                  onChange={(e) => setProductSearch(e.target.value)}
-                  className="search-input"
-                />
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', width: '100%' }}>
+                <div className="search-wrap" style={{ flex: 1 }}>
+                  <Search size={16} className="search-icon" />
+                  <input
+                    type="text"
+                    placeholder="Search or USB-scan SKU + Enter..."
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && productSearch.trim()) {
+                        e.preventDefault();
+                        const matched = handleBarcodeScan(productSearch);
+                        if (matched) setProductSearch('');
+                      }
+                    }}
+                    className="search-input"
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowScanner(true)}
+                  title="Open camera barcode / QR scanner"
+                >
+                  <ScanLine size={16} /> Scan
+                </button>
               </div>
+
+              {scanStatus && (
+                <div className={`alert ${scanStatus.type === 'success' ? 'alert-success' : 'alert-warning'}`} style={{ padding: '6px 12px', fontSize: '0.82rem', margin: '8px 0 0 0' }}>
+                  {scanStatus.text}
+                </div>
+              )}
 
               <div className="pos-category-pills">
                 {categories.map((cat) => (
@@ -681,6 +740,8 @@ export default function Sales() {
                               value={item.unitPrice}
                               onChange={(e) => handleUpdateCartPrice(index, e.target.value)}
                               className="cart-price-input"
+                              disabled={!canDeleteInvoice}
+                              title={canDeleteInvoice ? 'Edit unit price' : 'Catalog price locked for Cashiers'}
                             />
                           </td>
                           <td className="cart-item-total">{formatCurrency(item.total, currency)}</td>
@@ -814,12 +875,12 @@ export default function Sales() {
                 <div className="form-group">
                   <label className="form-label">Payment Mode</label>
                   <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-                    <option value="Cash">💵 Cash</option>
-                    <option value="UPI">📱 UPI / QR Code</option>
-                    <option value="Card">💳 Credit / Debit Card</option>
-                    <option value="Bank Transfer">🏦 Bank Transfer</option>
-                    <option value="Cheque">📄 Cheque</option>
-                    <option value="Credit/Due">⏳ Credit / Pay Later</option>
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI / QR Code</option>
+                    <option value="Card">Credit / Debit Card</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Cheque">Cheque</option>
+                    <option value="Credit/Due">Credit / Pay Later</option>
                   </select>
                 </div>
 
@@ -872,7 +933,7 @@ export default function Sales() {
                   <strong>{cart.length} item{cart.length > 1 ? 's' : ''} in Bill</strong> • {formatCurrency(grandTotal, currency)}
                 </span>
               </div>
-              <span className="btn-floating-checkout">Checkout ➔</span>
+              <span className="btn-floating-checkout">Checkout <ArrowRight size={14} /></span>
             </div>
           )}
         </div>
@@ -1012,6 +1073,8 @@ export default function Sales() {
                           {status === 'PAID' && <span className="badge badge-success">PAID</span>}
                           {status === 'PARTIAL' && <span className="badge badge-warning">PARTIAL</span>}
                           {status === 'UNPAID' && <span className="badge badge-danger">UNPAID</span>}
+                          {status === 'PARTIAL_RETURN' && <span className="badge badge-warning">PARTIAL RETURN</span>}
+                          {status === 'RETURNED' && <span className="badge badge-info">RETURNED</span>}
                         </td>
                         <td className="actions-cell">
                           {inv.balance > 0 && (
@@ -1064,14 +1127,16 @@ export default function Sales() {
                             <MessageSquare size={13} /> SMS
                           </button>
 
-                          <button
-                            type="button"
-                            className="btn btn-small btn-danger"
-                            onClick={() => handleDeleteInvoice(inv.id)}
-                            title="Delete / Cancel Invoice"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {canDeleteInvoice && (
+                            <button
+                              type="button"
+                              className="btn btn-small btn-danger"
+                              onClick={() => handleDeleteInvoice(inv.id)}
+                              title="Delete / Cancel Invoice"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1089,8 +1154,8 @@ export default function Sales() {
           <div className="modal-content small-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Quick Add Customer</h3>
-              <button className="modal-close-btn" onClick={() => setShowQuickCustModal(false)}>
-                ✕
+              <button type="button" className="modal-close-btn" onClick={() => setShowQuickCustModal(false)} aria-label="Close modal">
+                <X size={18} />
               </button>
             </div>
             <form onSubmit={handleQuickCustomerSubmit}>
@@ -1186,6 +1251,7 @@ export default function Sales() {
         }}
         business={businessProfile}
         paymentMethod={paymentMethod}
+        initialAmountPaid={effectiveAmountPaid}
         onConfirmCheckout={handleConfirmPaymentFromModal}
         submitting={submitting}
       />
@@ -1219,6 +1285,16 @@ export default function Sales() {
         onSuccess={() => {
           loadMasterData();
         }}
+      />
+
+      {/* Camera / Image Barcode & QR Scanner */}
+      <BarcodeScannerModal
+        isOpen={showScanner}
+        onClose={() => setShowScanner(false)}
+        onScan={handleBarcodeScan}
+        title="POS Barcode & QR Scanner"
+        closeOnScan
+        allowContinuousToggle
       />
     </div>
   );

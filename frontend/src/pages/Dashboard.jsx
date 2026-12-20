@@ -16,18 +16,21 @@ import {
   TrendingUp,
   AlertTriangle,
   ArrowRight,
-  Sparkles
+  X
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { downloadInvoicePDF, formatCurrency } from '../utils/pdfGenerator';
 import InvoiceDetailModal from '../components/InvoiceDetailModal';
 import SMSModal from '../components/SMSModal';
+import BusinessCopilot from '../components/BusinessCopilot';
 
 export default function Dashboard() {
-  const { businessName } = useAuth();
+  const { businessName, hasRole } = useAuth();
+  const isManagerOrOwner = hasRole('OWNER', 'MANAGER');
   const navigate = useNavigate();
   const [stats, setStats] = useState(null);
+  const [forecast, setForecast] = useState(null);
   const [businessProfile, setBusinessProfile] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -44,12 +47,14 @@ export default function Dashboard() {
   const loadDashboardData = async () => {
     setLoading(true);
     try {
-      const [statsRes, bizRes] = await Promise.all([
+      const [statsRes, bizRes, forecastRes] = await Promise.all([
         api.get('/sales/dashboard/stats'),
-        api.get('/business/profile')
+        api.get('/business/profile'),
+        isManagerOrOwner ? api.get('/copilot/forecast').catch(() => ({ data: null })) : Promise.resolve({ data: null })
       ]);
       setStats(statsRes.data);
       setBusinessProfile(bizRes.data || {});
+      setForecast(forecastRes.data || null);
     } catch (err) {
       setError('Could not load dashboard statistics.');
     } finally {
@@ -88,16 +93,12 @@ export default function Dashboard() {
 
   return (
     <div className="page">
-      {/* Welcome Header */}
+      {/* Header */}
       <div className="page-header">
         <div>
-          <div className="welcome-tag">
-            <Sparkles size={14} className="text-primary" />
-            <span>BUSINESS OVERVIEW</span>
-          </div>
-          <h2>Welcome back, {businessProfile.businessName || businessName}</h2>
+          <h2>{businessProfile.businessName || businessName}</h2>
           <p className="page-subtitle">
-            Here's a summary of your sales, customer receivables, and stock inventory.
+            Sales revenue, pending receivables, and stock alerts.
           </p>
         </div>
 
@@ -110,13 +111,15 @@ export default function Dashboard() {
 
       {/* KPI Cards Grid */}
       <div className="stat-grid">
-        <div className="stat-card">
-          <div className="stat-icon stat-icon-primary"><Wallet size={18} /></div>
-          <div>
-            <div className="stat-label">Total Revenue Collected</div>
-            <div className="stat-value">{formatCurrency(stats.totalRevenue, currency)}</div>
+        {isManagerOrOwner && (
+          <div className="stat-card">
+            <div className="stat-icon stat-icon-primary"><Wallet size={18} /></div>
+            <div>
+              <div className="stat-label">Total Revenue Collected</div>
+              <div className="stat-value">{formatCurrency(stats.totalRevenue, currency)}</div>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="stat-card">
           <div className="stat-icon stat-icon-primary"><TrendingUp size={18} /></div>
@@ -126,15 +129,17 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className={`stat-card ${stats.totalPending > 0 ? 'stat-warning' : ''}`}>
-          <div className={`stat-icon ${stats.totalPending > 0 ? 'stat-icon-warning' : 'stat-icon-primary'}`}>
-            <AlertCircle size={18} />
+        {isManagerOrOwner && (
+          <div className={`stat-card ${stats.totalPending > 0 ? 'stat-warning' : ''}`}>
+            <div className={`stat-icon ${stats.totalPending > 0 ? 'stat-icon-warning' : 'stat-icon-primary'}`}>
+              <AlertCircle size={18} />
+            </div>
+            <div>
+              <div className="stat-label">Total Pending Receivables</div>
+              <div className="stat-value">{formatCurrency(stats.totalPending, currency)}</div>
+            </div>
           </div>
-          <div>
-            <div className="stat-label">Total Pending Receivables</div>
-            <div className="stat-value">{formatCurrency(stats.totalPending, currency)}</div>
-          </div>
-        </div>
+        )}
 
         <div className={`stat-card ${stats.lowStockCount > 0 ? 'stat-danger' : ''}`}>
           <div className={`stat-icon ${stats.lowStockCount > 0 ? 'stat-icon-danger' : 'stat-icon-primary'}`}>
@@ -164,6 +169,127 @@ export default function Dashboard() {
       </div>
 
       {/* Actionable Low Stock Center */}
+      {isManagerOrOwner && <BusinessCopilot />}
+
+      {isManagerOrOwner && forecast && (forecast.items || []).some((i) => i.urgency !== 'HEALTHY') && (
+        <div className="dashboard-section-card mt-4" style={{ border: '1.5px solid #fde68a' }}>
+          <div className="dashboard-section-header">
+            <div className="flex-align-gap">
+              <TrendingUp size={18} className="text-warning" />
+              <div>
+                <h3 style={{ margin: 0 }}>Smart Reorder Forecaster (30-Day Velocity)</h3>
+                <span className="small-text muted">
+                  {forecast.summary.criticalCount} critical • {forecast.summary.warningCount} warning • Est. reorder cost: {formatCurrency(forecast.summary.totalEstimatedReorderCost, currency)}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-small btn-primary"
+              onClick={() => {
+                const draftPOItems = forecast.items
+                  .filter((i) => i.urgency !== 'HEALTHY')
+                  .slice(0, 10)
+                  .map((i) => ({
+                    productId: i.productId,
+                    qty: i.suggestedReorderQty,
+                    unitCost: i.costPrice
+                  }));
+                navigate('/suppliers', { state: { draftPOItems } });
+              }}
+            >
+              1-Click Draft PO <ArrowRight size={13} />
+            </button>
+          </div>
+
+          <div className="table-responsive mt-2">
+            <table className="data-table compact-table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th className="text-center">Current Stock</th>
+                  <th className="text-center">Sold (30d)</th>
+                  <th className="text-center">Est. Days Left</th>
+                  <th className="text-center">Suggested Reorder</th>
+                  <th className="text-right">Est. PO Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {forecast.items
+                  .filter((i) => i.urgency !== 'HEALTHY')
+                  .slice(0, 6)
+                  .map((item) => (
+                    <tr key={item.productId}>
+                      <td>
+                        <strong>{item.name}</strong>
+                        <span className={`badge ${item.urgency === 'CRITICAL' ? 'badge-danger' : 'badge-warning'}`} style={{ marginLeft: 8, fontSize: '0.7rem' }}>
+                          {item.urgency}
+                        </span>
+                      </td>
+                      <td className="text-center">{item.currentStock} {item.unit}</td>
+                      <td className="text-center">{item.unitsSold30d} ({item.dailyVelocity}/day)</td>
+                      <td className="text-center">
+                        <span className={`badge ${item.daysLeft !== null && item.daysLeft <= 3 ? 'badge-danger' : 'badge-warning'}`}>
+                          {item.daysLeft === null ? 'Below Threshold' : item.daysLeft === 0 ? 'OUT NOW' : `~${item.daysLeft} days`}
+                        </span>
+                      </td>
+                      <td className="text-center font-bold">+{item.suggestedReorderQty} {item.unit}</td>
+                      <td className="text-right">{formatCurrency(item.estimatedReorderCost, currency)}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {stats.expiringProducts && stats.expiringProducts.length > 0 && (
+        <div className="dashboard-section-card mt-4" style={{ border: '1.5px solid #fecaca', background: '#fffafa' }}>
+          <div className="dashboard-section-header">
+            <div className="flex-align-gap">
+              <AlertTriangle size={18} className="text-danger" />
+              <h3 style={{ margin: 0 }}>Batch Expiry Alerts ({stats.expiringProducts.length})</h3>
+            </div>
+            <button
+              type="button"
+              className="link-btn-text"
+              onClick={() => navigate('/products')}
+            >
+              Manage Batches <ArrowRight size={14} />
+            </button>
+          </div>
+
+          <div className="table-responsive mt-2">
+            <table className="data-table compact-table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Batch #</th>
+                  <th className="text-center">Qty</th>
+                  <th>Expiry Date</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.expiringProducts.map((ep) => (
+                  <tr key={ep.id}>
+                    <td><strong>{ep.name}</strong></td>
+                    <td><span className="sku-tag">{ep.batchNo || '-'}</span></td>
+                    <td className="text-center">{ep.quantity} {ep.unit}</td>
+                    <td>{new Date(ep.expiryDate).toLocaleDateString('en-IN')}</td>
+                    <td>
+                      <span className={`badge ${ep.daysToExpiry < 0 ? 'badge-danger' : 'badge-warning'}`}>
+                        {ep.daysToExpiry < 0 ? `EXPIRED (${Math.abs(ep.daysToExpiry)}d ago)` : `${ep.daysToExpiry}d left`}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {stats.lowStockProducts && stats.lowStockProducts.length > 0 && (
         <div className="dashboard-section-card alert-section mt-4">
           <div className="dashboard-section-header">
@@ -205,16 +331,20 @@ export default function Dashboard() {
                     </td>
                     <td className="text-center muted">{p.lowStockThreshold || 5} units</td>
                     <td>
-                      <button
-                        type="button"
-                        className="btn btn-small btn-secondary"
-                        onClick={() => {
-                          setRestockProduct(p);
-                          setRestockQty('10');
-                        }}
-                      >
-                        <RefreshCcw size={12} /> + Restock
-                      </button>
+                      {isManagerOrOwner ? (
+                        <button
+                          type="button"
+                          className="btn btn-small btn-secondary"
+                          onClick={() => {
+                            setRestockProduct(p);
+                            setRestockQty('10');
+                          }}
+                        >
+                          <RefreshCcw size={12} /> + Restock
+                        </button>
+                      ) : (
+                        <span className="muted small-text">Notify Manager</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -227,9 +357,10 @@ export default function Dashboard() {
       {/* Charts & Analytics Row */}
       <div className="charts-row mt-4">
         {/* Sales by Date */}
+        {isManagerOrOwner && (
         <div className="chart-card">
           <div className="chart-header">
-            <h3>📈 Sales Revenue Trends</h3>
+            <h3>Sales Revenue Trends</h3>
             <span className="small-text muted">Daily billing volume</span>
           </div>
 
@@ -259,11 +390,12 @@ export default function Dashboard() {
             </div>
           )}
         </div>
+        )}
 
         {/* Top Selling Products */}
         <div className="chart-card">
           <div className="chart-header">
-            <h3>🏆 Top Selling Products</h3>
+            <h3>Top Selling Products</h3>
             <span className="small-text muted">By quantity sold</span>
           </div>
 
@@ -412,7 +544,9 @@ export default function Dashboard() {
           <div className="modal-content small-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Restock: {restockProduct.name}</h3>
-              <button className="modal-close-btn" onClick={() => setRestockProduct(null)}>✕</button>
+              <button type="button" className="modal-close-btn" onClick={() => setRestockProduct(null)} aria-label="Close restock modal">
+                <X size={18} />
+              </button>
             </div>
             <form onSubmit={handleRestockSubmit}>
               <div className="modal-body">

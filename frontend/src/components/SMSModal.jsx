@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, Send, Check, Sparkles, MessageSquare, AlertCircle, ExternalLink } from 'lucide-react';
+import { X, Send, Check, MessageSquare, AlertCircle, ExternalLink } from 'lucide-react';
 import api from '../api';
 
 export default function SMSModal({ isOpen, onClose, customer, invoice, business = {} }) {
@@ -14,42 +14,48 @@ export default function SMSModal({ isOpen, onClose, customer, invoice, business 
   const businessName = business.businessName || 'BizManager';
   const businessPhone = business.mobile || '';
 
+  const paymentUrlText = invoice?.paymentUrl ? ` Pay online here: ${invoice.paymentUrl}` : '';
+
   // Clean, focused SMS templates
   const templates = [
     {
       id: 'payment_reminder',
-      name: '💳 Payment Due Reminder',
-      template: `Dear ${customer.name}, this is a gentle reminder that you have a pending balance of ${currency}${(customer.totalBalance || invoice?.balance || 0).toLocaleString('en-IN')} with ${businessName}. Please clear it at your earliest convenience. Thank you!`
+      name: 'Payment Due Reminder',
+      template: `Dear ${customer.name}, this is a reminder that you have a pending balance of ${currency}${(customer.totalBalance || invoice?.balance || 0).toLocaleString('en-IN')} with ${businessName}.${paymentUrlText || ' Please clear it at your earliest convenience.'} Thank you.`
     },
     {
       id: 'bill_receipt',
-      name: '🧾 Bill / Invoice Receipt',
-      template: `Hello ${customer.name}, thank you for your purchase at ${businessName}! Your Invoice #${invoice?.invoiceNumber || 'INV'} for ${currency}${(invoice?.grandTotal || customer.totalPurchases || 0).toLocaleString('en-IN')} is confirmed. Paid: ${currency}${(invoice?.amountPaid || 0).toLocaleString('en-IN')}, Balance: ${currency}${(invoice?.balance || 0).toLocaleString('en-IN')}. Have a great day!`
+      name: 'Bill / Invoice Receipt',
+      template: `Hello ${customer.name}, thank you for your purchase at ${businessName}. Your Invoice #${invoice?.invoiceNumber || 'INV'} for ${currency}${(invoice?.grandTotal || customer.totalPurchases || 0).toLocaleString('en-IN')} is confirmed. Paid: ${currency}${(invoice?.amountPaid || 0).toLocaleString('en-IN')}, Balance: ${currency}${(invoice?.balance || 0).toLocaleString('en-IN')}.${paymentUrlText}`
     },
     {
       id: 'thank_you',
-      name: '🙏 Customer Thank You Note',
-      template: `Dear ${customer.name}, thank you for choosing ${businessName}! We deeply value your trust and look forward to serving you again soon.`
+      name: 'Customer Thank You Note',
+      template: `Dear ${customer.name}, thank you for your business with ${businessName}. We appreciate your trust and look forward to serving you again.`
     },
     {
       id: 'festive_offer',
-      name: '🎁 Special Offers & Discounts',
-      template: `🎉 Special Offer for ${customer.name}! Enjoy up to 25% OFF on 4K TVs, Laptops & Audio gear at ${businessName}. Visit our store or call ${businessPhone || 'us'} today for exchange offers!`
+      name: 'Seasonal Offers & Discounts',
+      template: `Special offer for ${customer.name} at ${businessName}: visit our store or call ${businessPhone || 'us'} for current seasonal discounts and exchange deals.`
     },
     {
       id: 'deals',
-      name: '🚀 New Electronics Deals',
-      template: `🚀 New Arrivals for ${customer.name}! Latest Apple iPhone 15, MacBook Air M2 and Sony ANC Headphones are in stock at ${businessName} with 0% Easy EMI!`
+      name: 'New Stock & Arrivals',
+      template: `New stock has arrived at ${businessName}. Visit us or call ${businessPhone || 'our store'} to check the latest items and offers.`
     },
     {
       id: 'custom',
-      name: '✍️ Custom Message',
+      name: 'Custom Message',
       template: `Dear ${customer.name}, `
     }
   ];
 
   useEffect(() => {
-    if (invoice) {
+    if (invoice?.paymentUrl) {
+      setSelectedTemplateId('payment_reminder');
+      const tmpl = templates.find(t => t.id === 'payment_reminder');
+      setMessage(tmpl ? tmpl.template : '');
+    } else if (invoice) {
       setSelectedTemplateId('bill_receipt');
       const tmpl = templates.find(t => t.id === 'bill_receipt');
       setMessage(tmpl ? tmpl.template : '');
@@ -79,6 +85,7 @@ export default function SMSModal({ isOpen, onClose, customer, invoice, business 
     window.open(url, '_blank');
 
     // Log to backend audit
+    let auditFailed = false;
     try {
       await api.post('/sms/send', {
         customerId: customer.id,
@@ -87,11 +94,16 @@ export default function SMSModal({ isOpen, onClose, customer, invoice, business 
         message,
         templateType: selectedTemplateId
       });
-    } catch (e) {}
+    } catch (e) {
+      auditFailed = true;
+      console.warn('SMS audit log failed:', e);
+    }
 
     setStatusMsg({
-      type: 'success',
-      text: `WhatsApp opened for ${customer.name} (+${phone}) with the message pre-filled. Just tap Send!`
+      type: auditFailed ? 'warning' : 'success',
+      text: auditFailed
+        ? `WhatsApp opened for ${customer.name} (+${phone}), but saving the audit log failed.`
+        : `WhatsApp opened for ${customer.name} (+${phone}) with the message pre-filled. Just tap Send!`
     });
   };
 
@@ -191,7 +203,7 @@ export default function SMSModal({ isOpen, onClose, customer, invoice, business 
           {/* Template Selector */}
           <div className="form-group">
             <label className="form-label">
-              <Sparkles size={14} className="inline-icon" /> Select Message Template:
+              <MessageSquare size={14} className="inline-icon" /> Message Template:
             </label>
             <div className="template-pills">
               {templates.map((t) => (

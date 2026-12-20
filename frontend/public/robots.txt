@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Allow: /login
+Allow: /signup
+Disallow: /api/
+Disallow: /pay/
+Disallow: /reset-password
+
+Sitemap: http://localhost:5000/sitemap.xml

@@ -2,8 +2,25 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { syncProduct, syncStockLog, deleteFromMySQL } = require('../mysql_sync');
+const { requireRole } = require('../middleware/auth');
 
 const router = express.Router();
+
+function sanitizeProductForRole(product, role) {
+  if (role === 'CASHIER') {
+    const { costPrice, ...rest } = product;
+    return rest;
+  }
+  return product;
+}
+
+function actorFromReq(req) {
+  return {
+    userId: req.user?.userId || null,
+    name: req.user?.userName || req.user?.email || 'Owner',
+    role: req.user?.role || 'OWNER'
+  };
+}
 
 // Helper to generate SKU if not provided
 function generateSKU(name, category) {
@@ -40,11 +57,37 @@ router.get('/', (req, res) => {
   // Sort by name
   products.sort((a, b) => a.name.localeCompare(b.name));
 
-  res.json(products);
+  res.json(products.map((p) => sanitizeProductForRole(p, req.user.role)));
+});
+
+// GET /api/products/expiring - products expired or expiring within N days
+router.get('/expiring', (req, res) => {
+  const businessId = req.user.businessId;
+  const days = Math.max(1, Number(req.query.days) || 30);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const products = db.get('products').filter({ businessId }).value() || [];
+  const results = products
+    .filter((p) => p.expiryDate)
+    .map((p) => {
+      const exp = new Date(p.expiryDate);
+      exp.setHours(0, 0, 0, 0);
+      const daysToExpiry = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+      return {
+        ...sanitizeProductForRole(p, req.user.role),
+        daysToExpiry,
+        expiryStatus: daysToExpiry < 0 ? 'EXPIRED' : daysToExpiry <= days ? 'EXPIRING_SOON' : 'OK'
+      };
+    })
+    .filter((p) => p.expiryStatus !== 'OK')
+    .sort((a, b) => a.daysToExpiry - b.daysToExpiry);
+
+  res.json(results);
 });
 
 // GET /api/products/stock-logs - stock movements audit trail
-router.get('/stock-logs', (req, res) => {
+router.get('/stock-logs', requireRole('OWNER', 'MANAGER'), (req, res) => {
   const businessId = req.user.businessId;
   const logs = db.get('stockLogs').filter({ businessId }).value() || [];
   res.json(logs.sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 50));
@@ -55,28 +98,49 @@ router.get('/:id', (req, res) => {
   const businessId = req.user.businessId;
   const product = db.get('products').find({ id: req.params.id, businessId }).value();
   if (!product) return res.status(404).json({ message: 'Product not found.' });
-  res.json(product);
+  res.json(sanitizeProductForRole(product, req.user.role));
 });
 
-// POST /api/products
-router.post('/', (req, res) => {
-  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold } = req.body;
-  if (!name || price === undefined || quantity === undefined) {
+// POST /api/products (OWNER or MANAGER)
+router.post('/', requireRole('OWNER', 'MANAGER'), (req, res) => {
+  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold, batchNo, expiryDate } = req.body;
+  if (typeof name !== 'string' || !name.trim() || price === undefined || quantity === undefined) {
     return res.status(400).json({ message: 'Name, price, and quantity are required.' });
+  }
+
+  const numPrice = Number(price);
+  const numQty = Number(quantity);
+  const numCost = costPrice !== undefined && costPrice !== '' ? Number(costPrice) : 0;
+  const numThreshold =
+    lowStockThreshold !== undefined && lowStockThreshold !== '' ? Number(lowStockThreshold) : 5;
+
+  if (!Number.isFinite(numPrice) || numPrice < 0) {
+    return res.status(400).json({ message: 'Price must be a valid non-negative number.' });
+  }
+  if (!Number.isFinite(numCost) || numCost < 0) {
+    return res.status(400).json({ message: 'Cost price must be a valid non-negative number.' });
+  }
+  if (!Number.isFinite(numQty) || numQty < 0) {
+    return res.status(400).json({ message: 'Quantity must be a valid non-negative number.' });
+  }
+  if (!Number.isFinite(numThreshold) || numThreshold < 0) {
+    return res.status(400).json({ message: 'Low stock threshold must be a valid non-negative number.' });
   }
 
   const businessId = req.user.businessId;
   const newProduct = {
     id: uuidv4(),
     businessId,
-    name: name.trim(),
-    sku: sku ? sku.trim().toUpperCase() : generateSKU(name, category),
-    category: category ? category.trim() : 'General',
-    unit: unit ? unit.trim() : 'pcs',
-    costPrice: costPrice !== undefined && costPrice !== '' ? Number(costPrice) : 0,
-    price: Number(price),
-    quantity: Number(quantity),
-    lowStockThreshold: lowStockThreshold !== undefined && lowStockThreshold !== '' ? Number(lowStockThreshold) : 5,
+    name: name.trim().slice(0, 200),
+    sku: sku ? String(sku).trim().toUpperCase().slice(0, 64) : generateSKU(name, category),
+    category: category ? String(category).trim().slice(0, 100) : 'General',
+    unit: unit ? String(unit).trim().slice(0, 24) : 'pcs',
+    costPrice: numCost,
+    price: numPrice,
+    quantity: numQty,
+    lowStockThreshold: numThreshold,
+    batchNo: batchNo ? String(batchNo).trim().slice(0, 64) : '',
+    expiryDate: expiryDate ? String(expiryDate).trim().slice(0, 32) : null,
     createdAt: new Date().toISOString()
   };
 
@@ -94,6 +158,7 @@ router.post('/', (req, res) => {
     previousQuantity: 0,
     newQuantity: Number(quantity),
     reason: 'Initial stock intake',
+    createdBy: actorFromReq(req),
     date: new Date().toISOString()
   };
   db.get('stockLogs').push(initLog).write();
@@ -102,27 +167,49 @@ router.post('/', (req, res) => {
   res.status(201).json(newProduct);
 });
 
-// PUT /api/products/:id
-router.put('/:id', (req, res) => {
+// PUT /api/products/:id (OWNER or MANAGER)
+router.put('/:id', requireRole('OWNER', 'MANAGER'), (req, res) => {
   const businessId = req.user.businessId;
   const product = db.get('products').find({ id: req.params.id, businessId }).value();
   if (!product) return res.status(404).json({ message: 'Product not found.' });
 
-  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold } = req.body;
-  
+  const { name, sku, category, unit, costPrice, price, quantity, lowStockThreshold, batchNo, expiryDate } = req.body;
+
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    return res.status(400).json({ message: 'Product name must be a non-empty string.' });
+  }
   const updatedQuantity = quantity !== undefined ? Number(quantity) : product.quantity;
-  if (quantity !== undefined && Number(quantity) !== product.quantity) {
+  const updatedPrice = price !== undefined ? Number(price) : product.price;
+  const updatedCost = costPrice !== undefined && costPrice !== '' ? Number(costPrice) : (product.costPrice || 0);
+  const updatedThreshold =
+    lowStockThreshold !== undefined && lowStockThreshold !== '' ? Number(lowStockThreshold) : product.lowStockThreshold;
+
+  if (!Number.isFinite(updatedQuantity) || updatedQuantity < 0) {
+    return res.status(400).json({ message: 'Quantity must be a valid non-negative number.' });
+  }
+  if (!Number.isFinite(updatedPrice) || updatedPrice < 0) {
+    return res.status(400).json({ message: 'Price must be a valid non-negative number.' });
+  }
+  if (!Number.isFinite(updatedCost) || updatedCost < 0) {
+    return res.status(400).json({ message: 'Cost price must be a valid non-negative number.' });
+  }
+  if (!Number.isFinite(updatedThreshold) || updatedThreshold < 0) {
+    return res.status(400).json({ message: 'Low stock threshold must be a valid non-negative number.' });
+  }
+
+  if (quantity !== undefined && updatedQuantity !== product.quantity) {
     // Log manual adjustment
     const adjLog = {
       id: uuidv4(),
       businessId,
       productId: product.id,
-      productName: name || product.name,
+      productName: (typeof name === 'string' && name.trim()) ? name.trim() : product.name,
       type: 'ADJUSTMENT',
-      quantity: Number(quantity) - product.quantity,
+      quantity: updatedQuantity - product.quantity,
       previousQuantity: product.quantity,
-      newQuantity: Number(quantity),
+      newQuantity: updatedQuantity,
       reason: 'Manual stock adjustment',
+      createdBy: actorFromReq(req),
       date: new Date().toISOString()
     };
     db.get('stockLogs').push(adjLog).write();
@@ -132,15 +219,16 @@ router.put('/:id', (req, res) => {
   db.get('products')
     .find({ id: req.params.id, businessId })
     .assign({
-      name: name !== undefined ? name.trim() : product.name,
-      sku: sku !== undefined ? sku.trim().toUpperCase() : product.sku,
-      category: category !== undefined ? category.trim() : product.category,
-      unit: unit !== undefined ? unit.trim() : (product.unit || 'pcs'),
-      costPrice: costPrice !== undefined ? Number(costPrice) : (product.costPrice || 0),
-      price: price !== undefined ? Number(price) : product.price,
+      name: name !== undefined ? name.trim().slice(0, 200) : product.name,
+      sku: sku !== undefined ? String(sku).trim().toUpperCase().slice(0, 64) : product.sku,
+      category: category !== undefined ? String(category).trim().slice(0, 100) : product.category,
+      unit: unit !== undefined ? String(unit).trim().slice(0, 24) : (product.unit || 'pcs'),
+      costPrice: updatedCost,
+      price: updatedPrice,
       quantity: updatedQuantity,
-      lowStockThreshold:
-        lowStockThreshold !== undefined ? Number(lowStockThreshold) : product.lowStockThreshold
+      lowStockThreshold: updatedThreshold,
+      batchNo: batchNo !== undefined ? String(batchNo).trim().slice(0, 64) : (product.batchNo || ''),
+      expiryDate: expiryDate !== undefined ? (expiryDate ? String(expiryDate).trim().slice(0, 32) : null) : (product.expiryDate || null)
     })
     .write();
 
@@ -149,8 +237,8 @@ router.put('/:id', (req, res) => {
   res.json(updatedProduct);
 });
 
-// POST /api/products/:id/restock
-router.post('/:id/restock', (req, res) => {
+// POST /api/products/:id/restock (OWNER or MANAGER)
+router.post('/:id/restock', requireRole('OWNER', 'MANAGER'), (req, res) => {
   const businessId = req.user.businessId;
   const product = db.get('products').find({ id: req.params.id, businessId }).value();
   if (!product) return res.status(404).json({ message: 'Product not found.' });
@@ -179,6 +267,7 @@ router.post('/:id/restock', (req, res) => {
     previousQuantity,
     newQuantity,
     reason: notes || (supplier ? `Restock from ${supplier}` : 'Stock replenishment'),
+    createdBy: actorFromReq(req),
     date: new Date().toISOString()
   };
   db.get('stockLogs').push(restockLog).write();
@@ -189,8 +278,8 @@ router.post('/:id/restock', (req, res) => {
   res.json(updatedProduct);
 });
 
-// DELETE /api/products/:id
-router.delete('/:id', (req, res) => {
+// DELETE /api/products/:id (OWNER or MANAGER)
+router.delete('/:id', requireRole('OWNER', 'MANAGER'), (req, res) => {
   const businessId = req.user.businessId;
   const product = db.get('products').find({ id: req.params.id, businessId }).value();
   if (!product) return res.status(404).json({ message: 'Product not found.' });

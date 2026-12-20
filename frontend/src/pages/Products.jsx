@@ -13,10 +13,16 @@ import {
   Clock,
   Layers,
   IndianRupee,
-  Pencil
+  Pencil,
+  ScanLine,
+  QrCode,
+  Download
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import api from '../api';
+import { useAuth } from '../context/AuthContext';
 import { formatCurrency } from '../utils/pdfGenerator';
+import BarcodeScannerModal from '../components/BarcodeScannerModal';
 
 const emptyForm = {
   name: '',
@@ -32,11 +38,14 @@ const emptyForm = {
 };
 
 export default function Products() {
+  const { hasRole } = useAuth();
+  const canManageStock = hasRole('OWNER', 'MANAGER');
   const [products, setProducts] = useState([]);
   const [stockLogs, setStockLogs] = useState([]);
   const [businessProfile, setBusinessProfile] = useState({});
   const [loading, setLoading] = useState(true);
   const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [expiringOnly, setExpiringOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [showForm, setShowForm] = useState(false);
@@ -53,6 +62,8 @@ export default function Products() {
 
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [showScanner, setShowScanner] = useState(false);
+  const [labelModal, setLabelModal] = useState(null); // { product, qrUrl }
 
   const currency = businessProfile.currency || '₹';
 
@@ -61,7 +72,7 @@ export default function Products() {
     try {
       const [prodRes, logsRes, bizRes] = await Promise.all([
         api.get('/products'),
-        api.get('/products/stock-logs'),
+        canManageStock ? api.get('/products/stock-logs') : Promise.resolve({ data: [] }),
         api.get('/business/profile')
       ]);
       setProducts(prodRes.data || []);
@@ -89,6 +100,26 @@ export default function Products() {
     return products.filter((p) => Number(p.quantity) <= Number(p.lowStockThreshold || 5));
   }, [products]);
 
+  // Helper to check expiry status
+  const getExpiryInfo = (prod) => {
+    if (!prod?.expiryDate) return null;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const exp = new Date(prod.expiryDate);
+    exp.setHours(0, 0, 0, 0);
+    const days = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+    if (days < 0) return { days, status: 'EXPIRED', label: `Expired ${Math.abs(days)}d ago` };
+    if (days <= 30) return { days, status: 'EXPIRING_SOON', label: days === 0 ? 'Expires today' : `Expires in ${days}d` };
+    return { days, status: 'OK', label: null };
+  };
+
+  const expiringItems = useMemo(() => {
+    return products.filter((p) => {
+      const info = getExpiryInfo(p);
+      return info && info.status !== 'OK';
+    });
+  }, [products]);
+
   // Total inventory valuation
   const inventoryStats = useMemo(() => {
     const totalQty = products.reduce((sum, p) => sum + Number(p.quantity || 0), 0);
@@ -104,6 +135,10 @@ export default function Products() {
       if (lowStockOnly && Number(p.quantity) > Number(p.lowStockThreshold || 5)) {
         return false;
       }
+      if (expiringOnly) {
+        const info = getExpiryInfo(p);
+        if (!info || info.status === 'OK') return false;
+      }
       if (selectedCategory !== 'All' && p.category !== selectedCategory) {
         return false;
       }
@@ -116,7 +151,7 @@ export default function Products() {
       }
       return true;
     });
-  }, [products, lowStockOnly, selectedCategory, search]);
+  }, [products, lowStockOnly, expiringOnly, selectedCategory, search]);
 
   const openAddForm = () => {
     setForm(emptyForm);
@@ -133,7 +168,9 @@ export default function Products() {
       costPrice: prod.costPrice !== undefined ? String(prod.costPrice) : '',
       price: String(prod.price),
       quantity: String(prod.quantity),
-      lowStockThreshold: String(prod.lowStockThreshold || 5)
+      lowStockThreshold: String(prod.lowStockThreshold || 5),
+      batchNo: prod.batchNo || '',
+      expiryDate: prod.expiryDate ? prod.expiryDate.slice(0, 10) : ''
     });
     setEditingId(prod.id);
     setShowForm(true);
@@ -196,6 +233,35 @@ export default function Products() {
     }
   };
 
+  const handleOpenLabel = async (prod) => {
+    const code = prod.sku || prod.id;
+    try {
+      const qrUrl = await QRCode.toDataURL(code, { width: 260, margin: 2, errorCorrectionLevel: 'M' });
+      setLabelModal({ product: prod, code, qrUrl });
+    } catch {
+      setError('Failed to generate SKU QR label.');
+    }
+  };
+
+  const handleInventoryScan = (rawCode) => {
+    const code = String(rawCode || '').trim().toLowerCase();
+    setSearch(rawCode.trim());
+    setActiveTab('inventory');
+    const matched = products.find(
+      (p) =>
+        (p.sku && p.sku.trim().toLowerCase() === code) ||
+        (p.id && p.id.toLowerCase() === code)
+    );
+    if (matched) {
+      setError('');
+      setSuccessMsg(`Found "${matched.name}" (SKU: ${matched.sku || '-'}) — ${matched.quantity} ${matched.unit || 'pcs'} in stock.`);
+      setTimeout(() => setSuccessMsg(''), 4000);
+    } else if (rawCode.trim()) {
+      setSuccessMsg('');
+      setError(`No product matched code "${rawCode.trim()}" — filtered inventory list.`);
+    }
+  };
+
   return (
     <div className="page">
       {/* Top Header */}
@@ -205,9 +271,14 @@ export default function Products() {
           <p className="page-subtitle">Track real-time stock levels, receive low stock alerts, and manage product catalog</p>
         </div>
         <div className="flex-align-gap">
-          <button className="btn btn-primary" onClick={openAddForm}>
-            <Plus size={16} /> Add Product
+          <button type="button" className="btn btn-secondary" onClick={() => setShowScanner(true)}>
+            <ScanLine size={16} /> Scan SKU
           </button>
+          {canManageStock && (
+            <button className="btn btn-primary" onClick={openAddForm}>
+              <Plus size={16} /> Add Product
+            </button>
+          )}
         </div>
       </div>
 
@@ -275,6 +346,36 @@ export default function Products() {
         </div>
       )}
 
+      {/* Expiring / Expired Stock Alert Banner */}
+      {expiringItems.length > 0 && (
+        <div className="alert alert-danger low-stock-alert-banner" style={{ marginBottom: 14 }}>
+          <div className="flex-align-gap">
+            <Clock size={20} />
+            <div>
+              <strong>Batch Expiry Alert: {expiringItems.length} {expiringItems.length === 1 ? 'item is' : 'items are'} expired or expiring within 30 days!</strong>
+              <div className="low-stock-preview-list">
+                {expiringItems.slice(0, 4).map((p) => {
+                  const info = getExpiryInfo(p);
+                  return (
+                    <span key={p.id} className="low-stock-item-pill">
+                      {p.name}: <strong>{info?.label}</strong>
+                    </span>
+                  );
+                })}
+                {expiringItems.length > 4 && <span>+{expiringItems.length - 4} more</span>}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-small btn-danger"
+            onClick={() => setExpiringOnly(true)}
+          >
+            Filter Expiring Items
+          </button>
+        </div>
+      )}
+
       {successMsg && <div className="alert alert-success">{successMsg}</div>}
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -286,12 +387,14 @@ export default function Products() {
         >
           <Package size={16} /> Inventory Catalog ({products.length})
         </button>
-        <button
-          className={`tab-btn ${activeTab === 'logs' ? 'active' : ''}`}
-          onClick={() => setActiveTab('logs')}
-        >
-          <Clock size={16} /> Stock Movement Logs ({stockLogs.length})
-        </button>
+        {canManageStock && (
+          <button
+            className={`tab-btn ${activeTab === 'logs' ? 'active' : ''}`}
+            onClick={() => setActiveTab('logs')}
+          >
+            <Clock size={16} /> Stock Movement Logs ({stockLogs.length})
+          </button>
+        )}
       </div>
 
       {activeTab === 'inventory' && (
@@ -323,6 +426,15 @@ export default function Products() {
                   onChange={(e) => setLowStockOnly(e.target.checked)}
                 />
                 Show Low Stock Only
+              </label>
+
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={expiringOnly}
+                  onChange={(e) => setExpiringOnly(e.target.checked)}
+                />
+                Expiring / Expired ({expiringItems.length})
               </label>
             </div>
           </div>
@@ -497,6 +609,18 @@ export default function Products() {
                               {p.batchNo ? `Batch: ${p.batchNo}` : ''}
                               {p.batchNo && p.expiryDate ? ' • ' : ''}
                               {p.expiryDate ? `Exp: ${new Date(p.expiryDate).toLocaleDateString('en-IN')}` : ''}
+                              {(() => {
+                                const info = getExpiryInfo(p);
+                                if (!info || info.status === 'OK') return null;
+                                return (
+                                  <span
+                                    className={`badge ${info.status === 'EXPIRED' ? 'badge-danger' : 'badge-warning'}`}
+                                    style={{ marginLeft: 6, fontSize: '0.68rem' }}
+                                  >
+                                    {info.label}
+                                  </span>
+                                );
+                              })()}
                             </div>
                           )}
                         </td>
@@ -520,33 +644,47 @@ export default function Products() {
                         <td className="actions-cell">
                           <button
                             type="button"
-                            className="btn btn-small btn-secondary"
-                            onClick={() => {
-                              setRestockProduct(p);
-                              setRestockQty('10');
-                            }}
-                            title="Restock units"
+                            className="btn btn-small btn-outline"
+                            onClick={() => handleOpenLabel(p)}
+                            title="Generate scannable SKU QR sticker"
                           >
-                            <RefreshCcw size={13} /> Restock
+                            <QrCode size={13} /> QR
                           </button>
+                          {canManageStock ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-small btn-secondary"
+                                onClick={() => {
+                                  setRestockProduct(p);
+                                  setRestockQty('10');
+                                }}
+                                title="Restock units"
+                              >
+                                <RefreshCcw size={13} /> Restock
+                              </button>
 
-                          <button
-                            type="button"
-                            className="btn btn-small"
-                            onClick={() => openEditForm(p)}
-                            title="Edit product"
-                          >
-                            <Pencil size={13} /> Edit
-                          </button>
+                              <button
+                                type="button"
+                                className="btn btn-small"
+                                onClick={() => openEditForm(p)}
+                                title="Edit product"
+                              >
+                                <Pencil size={13} /> Edit
+                              </button>
 
-                          <button
-                            type="button"
-                            className="btn btn-small btn-danger"
-                            onClick={() => handleDelete(p.id, p.name)}
-                            title="Delete product"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                              <button
+                                type="button"
+                                className="btn btn-small btn-danger"
+                                onClick={() => handleDelete(p.id, p.name)}
+                                title="Delete product"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </>
+                          ) : (
+                            <span className="muted small-text">View Only</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -596,6 +734,9 @@ export default function Products() {
                     )}
                     {log.type === 'RESTORE' && (
                       <span className="badge badge-success">INVOICE RESTORE</span>
+                    )}
+                    {log.type === 'RETURN' && (
+                      <span className="badge badge-info">SALES RETURN</span>
                     )}
                   </td>
                   <td className={`text-center font-bold ${log.quantity < 0 ? 'text-danger' : 'text-success'}`}>
@@ -678,6 +819,54 @@ export default function Products() {
           </div>
         </div>
       )}
+      {/* SKU QR Label Modal */}
+      {labelModal && (
+        <div className="modal-backdrop" onClick={() => setLabelModal(null)}>
+          <div className="modal-content small-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="flex-align-gap">
+                <QrCode size={18} className="text-primary" />
+                <h3>SKU Label: {labelModal.product.name}</h3>
+              </div>
+              <button className="modal-close-btn" onClick={() => setLabelModal(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ textAlign: 'center', padding: 24 }}>
+              <div style={{ display: 'inline-block', padding: 16, border: '1.5px dashed #cbd5e1', borderRadius: 12, background: '#fff' }}>
+                <img src={labelModal.qrUrl} alt={labelModal.code} style={{ width: 200, height: 200 }} />
+                <div style={{ fontWeight: 800, marginTop: 8 }}>{labelModal.product.name}</div>
+                <div className="sku-tag" style={{ display: 'inline-block', marginTop: 4 }}>{labelModal.code}</div>
+                <div style={{ fontWeight: 700, color: '#059669', marginTop: 6 }}>{formatCurrency(labelModal.product.price, currency)}</div>
+              </div>
+              <p className="muted small-text mt-3">
+                Scan this QR code in POS &amp; Billing using your camera or download the PNG to test image-file scanning.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-outline" onClick={() => setLabelModal(null)}>
+                Close
+              </button>
+              <a
+                href={labelModal.qrUrl}
+                download={`SKU-${labelModal.code}.png`}
+                className="btn btn-primary"
+              >
+                <Download size={15} /> Download PNG
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inventory Camera / Image Barcode Scanner */}
+      <BarcodeScannerModal
+        isOpen={showScanner}
+        onClose={() => setShowScanner(false)}
+        onScan={handleInventoryScan}
+        title="Lookup Product by Barcode / QR"
+        closeOnScan
+      />
     </div>
   );
 }

@@ -18,7 +18,8 @@ import { useAuth } from '../context/AuthContext';
 import api from '../api';
 
 export default function Sidebar() {
-  const { businessName, logout } = useAuth();
+  const { businessName, userName, role, hasRole, logout } = useAuth();
+  const isManagerOrOwner = hasRole('OWNER', 'MANAGER');
   const navigate = useNavigate();
   const location = useLocation();
   const [lowStockCount, setLowStockCount] = useState(0);
@@ -60,11 +61,10 @@ export default function Sidebar() {
     <aside className="sidebar">
       <div className="sidebar-brand">
         <div className="brand-logo-icon">
-          <Store size={22} />
+          <Store size={20} />
         </div>
         <div className="brand-text">
           <span className="brand-title">BizManager</span>
-          <span className="brand-badge">PRO</span>
         </div>
       </div>
 
@@ -96,40 +96,46 @@ export default function Sidebar() {
           )}
         </Link>
 
-        <Link to="/suppliers" className={linkClass(isSuppliersActive)}>
-          <Truck size={18} />
-          <span>Suppliers & PO</span>
-        </Link>
+        {isManagerOrOwner && (
+          <Link to="/suppliers" className={linkClass(isSuppliersActive)}>
+            <Truck size={18} />
+            <span>Suppliers & PO</span>
+          </Link>
+        )}
 
         <Link to="/customers" className={linkClass(isCustomersActive)}>
           <Users size={18} />
           <span>Customers & SMS</span>
         </Link>
 
-        <div className="nav-section-label">FINANCIALS</div>
-        <Link to="/expenses" className={linkClass(isExpensesActive)}>
-          <TrendingDown size={18} />
-          <span>Expense Tracker</span>
-        </Link>
+        {isManagerOrOwner && (
+          <>
+            <div className="nav-section-label">FINANCIALS</div>
+            <Link to="/expenses" className={linkClass(isExpensesActive)}>
+              <TrendingDown size={18} />
+              <span>Expense Tracker</span>
+            </Link>
 
-        <Link to="/reports" className={linkClass(isReportsActive)}>
-          <BarChart3 size={18} />
-          <span>Reports & P&L</span>
-        </Link>
+            <Link to="/reports" className={linkClass(isReportsActive)}>
+              <BarChart3 size={18} />
+              <span>Reports & P&L</span>
+            </Link>
 
-        <div className="nav-section-label">PREFERENCES</div>
-        <Link to="/settings" className={linkClass(isSettingsActive)}>
-          <SettingsIcon size={18} />
-          <span>Business Settings</span>
-        </Link>
+            <div className="nav-section-label">PREFERENCES</div>
+            <Link to="/settings" className={linkClass(isSettingsActive)}>
+              <SettingsIcon size={18} />
+              <span>Business Settings</span>
+            </Link>
+          </>
+        )}
       </nav>
 
       <div className="sidebar-footer">
         <div className="sidebar-business">
-          <div className="sidebar-business-avatar">{businessName?.charAt(0).toUpperCase() || 'B'}</div>
+          <div className="sidebar-business-avatar">{(userName || businessName)?.charAt(0).toUpperCase() || 'B'}</div>
           <div className="sidebar-business-meta">
-            <div className="sidebar-business-name" title={businessName}>{businessName}</div>
-            <div className="sidebar-business-plan">Active Account</div>
+            <div className="sidebar-business-name" title={businessName}>{userName || businessName}</div>
+            <div className="sidebar-business-plan">{businessName} • {role}</div>
           </div>
         </div>
         <button onClick={handleLogout} className="sidebar-logout" title="Sign out of BizManager">

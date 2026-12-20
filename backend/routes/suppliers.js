@@ -36,7 +36,8 @@ router.get('/', auth, (req, res) => {
 
     res.json(enriched);
   } catch (err) {
-    res.status(500).json({ message: 'Error fetching suppliers', error: err.message });
+    console.error('[SUPPLIERS FETCH ERROR]', err);
+    res.status(500).json({ message: 'Error fetching suppliers.' });
   }
 });
 
@@ -65,7 +66,8 @@ router.post('/', auth, (req, res) => {
     syncSupplier(newSupplier);
     res.status(201).json(newSupplier);
   } catch (err) {
-    res.status(500).json({ message: 'Error creating supplier', error: err.message });
+    console.error('[SUPPLIERS CREATE ERROR]', err);
+    res.status(500).json({ message: 'Error creating supplier.' });
   }
 });
 
@@ -99,7 +101,8 @@ router.put('/:id', auth, (req, res) => {
     syncSupplier(updated);
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ message: 'Error updating supplier', error: err.message });
+    console.error('[SUPPLIERS UPDATE ERROR]', err);
+    res.status(500).json({ message: 'Error updating supplier.' });
   }
 });
 
@@ -122,7 +125,8 @@ router.delete('/:id', auth, (req, res) => {
     deleteFromMySQL('suppliers', req.params.id);
     res.json({ message: 'Supplier deleted successfully.' });
   } catch (err) {
-    res.status(500).json({ message: 'Error deleting supplier', error: err.message });
+    console.error('[SUPPLIERS DELETE ERROR]', err);
+    res.status(500).json({ message: 'Error deleting supplier.' });
   }
 });
 
@@ -137,7 +141,8 @@ router.get('/purchases', auth, (req, res) => {
     purchases.sort((a, b) => new Date(b.date) - new Date(a.date));
     res.json(purchases);
   } catch (err) {
-    res.status(500).json({ message: 'Error fetching purchase orders', error: err.message });
+    console.error('[PURCHASES FETCH ERROR]', err);
+    res.status(500).json({ message: 'Error fetching purchase orders.' });
   }
 });
 
@@ -169,6 +174,30 @@ router.post('/purchase', auth, (req, res) => {
       return res.status(404).json({ message: 'Supplier not found.' });
     }
 
+    const parsedPaid = Number(amountPaid || 0);
+    if (!Number.isFinite(parsedPaid) || parsedPaid < 0) {
+      return res.status(400).json({ message: 'Amount paid must be a valid non-negative number.' });
+    }
+
+    // Validate all PO items before mutating inventory
+    for (const item of items) {
+      const qty = Number(item.qty);
+      const unitCost = Number(item.unitCost || 0);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return res.status(400).json({ message: 'Each purchase item must have a positive quantity.' });
+      }
+      if (!Number.isFinite(unitCost) || unitCost < 0) {
+        return res.status(400).json({ message: 'Unit cost must be a valid non-negative number.' });
+      }
+      const product = db
+        .get('products')
+        .find({ id: item.productId, businessId: req.businessId })
+        .value();
+      if (!product) {
+        return res.status(400).json({ message: `Product not found for ID "${item.productId || 'unknown'}".` });
+      }
+    }
+
     // Auto-generate PO Number: PO-YYYYMMDD-XXXX
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const poCount = (db.get('purchases').filter({ businessId: req.businessId }).value() || []).length + 1;
@@ -179,9 +208,9 @@ router.post('/purchase', auth, (req, res) => {
 
     // Increment inventory stock & update product cost price
     items.forEach((item) => {
-      const qty = parseInt(item.qty, 10);
-      const unitCost = parseFloat(item.unitCost) || 0;
-      const lineTotal = qty * unitCost;
+      const qty = Number(item.qty);
+      const unitCost = Number(item.unitCost || 0);
+      const lineTotal = Number((qty * unitCost).toFixed(2));
       totalAmount += lineTotal;
 
       const product = db
@@ -228,8 +257,7 @@ router.post('/purchase', auth, (req, res) => {
       }
     });
 
-    const parsedPaid = parseFloat(amountPaid) || 0;
-    const balanceDue = Math.max(0, totalAmount - parsedPaid);
+    const balanceDue = Math.max(0, Number((totalAmount - parsedPaid).toFixed(2)));
 
     const newPurchase = {
       id: uuidv4(),
@@ -252,7 +280,8 @@ router.post('/purchase', auth, (req, res) => {
 
     res.status(201).json(newPurchase);
   } catch (err) {
-    res.status(500).json({ message: 'Error processing purchase order', error: err.message });
+    console.error('[PURCHASE CREATE ERROR]', err);
+    res.status(500).json({ message: 'Error processing purchase order.' });
   }
 });
 
@@ -302,7 +331,8 @@ router.post('/:id/pay', auth, (req, res) => {
 
     res.json({ message: `Payment of ₹${payAmount} recorded successfully for ${supplier.name}!` });
   } catch (err) {
-    res.status(500).json({ message: 'Error recording supplier payment', error: err.message });
+    console.error('[SUPPLIER PAY ERROR]', err);
+    res.status(500).json({ message: 'Error recording supplier payment.' });
   }
 });
 

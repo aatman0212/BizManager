@@ -367,6 +367,18 @@ export async function printInvoicePDF(invoice, business = {}) {
 }
 
 /**
+ * Escapes HTML special characters to prevent XSS in generated HTML receipts
+ */
+export function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
  * 58mm / 80mm POS Thermal Receipt Printer
  */
 export async function printThermalReceipt(invoice, business = {}) {
@@ -382,10 +394,10 @@ export async function printThermalReceipt(invoice, business = {}) {
 
   const itemsHtml = (invoice.items || []).map((it) => `
     <tr>
-      <td style="padding: 3px 0; text-align: left;">${it.productName}</td>
-      <td style="padding: 3px 0; text-align: center;">${it.quantity}</td>
-      <td style="padding: 3px 0; text-align: right;">${currency}${Number(it.unitPrice).toFixed(2)}</td>
-      <td style="padding: 3px 0; text-align: right; font-weight: bold;">${currency}${Number(it.total).toFixed(2)}</td>
+      <td style="padding: 3px 0; text-align: left;">${escapeHtml(it.productName)}</td>
+      <td style="padding: 3px 0; text-align: center;">${Number(it.quantity) || 0}</td>
+      <td style="padding: 3px 0; text-align: right;">${currency}${Number(it.unitPrice || 0).toFixed(2)}</td>
+      <td style="padding: 3px 0; text-align: right; font-weight: bold;">${currency}${Number(it.total || 0).toFixed(2)}</td>
     </tr>
   `).join('');
 
@@ -396,7 +408,8 @@ export async function printThermalReceipt(invoice, business = {}) {
     <!DOCTYPE html>
     <html>
       <head>
-        <title>Receipt - ${invoice.invoiceNumber}</title>
+        <meta http-equiv="Content-Security-Policy" content="script-src 'none';">
+        <title>Receipt - ${escapeHtml(invoice.invoiceNumber)}</title>
         <style>
           @page { size: ${width} auto; margin: 0; }
           body {
@@ -418,19 +431,19 @@ export async function printThermalReceipt(invoice, business = {}) {
       </head>
       <body>
         <div class="text-center">
-          <div style="font-size: 15px; font-weight: 800;">${business.businessName || 'BIZMANAGER'}</div>
-          ${business.ownerName ? `<div>Prop: ${business.ownerName}</div>` : ''}
-          ${business.address ? `<div>${business.address}</div>` : ''}
-          ${business.mobile ? `<div>Tel: ${business.mobile}</div>` : ''}
-          ${business.gstin ? `<div>GSTIN: ${business.gstin}</div>` : ''}
+          <div style="font-size: 15px; font-weight: 800;">${escapeHtml(business.businessName || 'BIZMANAGER')}</div>
+          ${business.ownerName ? `<div>Prop: ${escapeHtml(business.ownerName)}</div>` : ''}
+          ${business.address ? `<div>${escapeHtml(business.address)}</div>` : ''}
+          ${business.mobile ? `<div>Tel: ${escapeHtml(business.mobile)}</div>` : ''}
+          ${business.gstin ? `<div>GSTIN: ${escapeHtml(business.gstin)}</div>` : ''}
         </div>
 
         <div class="divider"></div>
 
         <div>
-          <div><strong>Bill No:</strong> ${invoice.invoiceNumber}</div>
-          <div><strong>Date:</strong> ${new Date(invoice.date).toLocaleString('en-IN')}</div>
-          <div><strong>Customer:</strong> ${invoice.customerName || 'Walk-in'} ${invoice.customerPhone ? `(${invoice.customerPhone})` : ''}</div>
+          <div><strong>Bill No:</strong> ${escapeHtml(invoice.invoiceNumber)}</div>
+          <div><strong>Date:</strong> ${escapeHtml(new Date(invoice.date).toLocaleString('en-IN'))}</div>
+          <div><strong>Customer:</strong> ${escapeHtml(invoice.customerName || 'Walk-in')} ${invoice.customerPhone ? `(${escapeHtml(invoice.customerPhone)})` : ''}</div>
         </div>
 
         <div class="divider"></div>
@@ -468,7 +481,7 @@ export async function printThermalReceipt(invoice, business = {}) {
             </td>
           </tr>
           <tr>
-            <td>Amount Paid (${invoice.paymentMethod || 'Cash'}):</td>
+            <td>Amount Paid (${escapeHtml(invoice.paymentMethod || 'Cash')}):</td>
             <td class="text-right">${currency}${paidAmt.toFixed(2)}</td>
           </tr>
           ${balAmt > 0 ? `
@@ -482,7 +495,7 @@ export async function printThermalReceipt(invoice, business = {}) {
         <div class="divider"></div>
 
         <div class="text-center" style="font-size: 10px; margin-top: 6px;">
-          ${business.invoiceNotes || 'Thank you for your visit!'}
+          ${escapeHtml(business.invoiceNotes || 'Thank you for your visit!')}
         </div>
       </body>
     </html>

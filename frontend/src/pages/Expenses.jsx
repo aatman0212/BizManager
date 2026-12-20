@@ -216,7 +216,7 @@ export default function Expenses() {
       {stats.categoryBreakdown && stats.categoryBreakdown.length > 0 && (
         <div className="dashboard-section-card">
           <div className="dashboard-section-header">
-            <h3>📊 Expense Distribution by Category</h3>
+            <h3>Expense Distribution by Category</h3>
           </div>
           <div className="bar-chart mt-3">
             {stats.categoryBreakdown.slice(0, 5).map((item) => (

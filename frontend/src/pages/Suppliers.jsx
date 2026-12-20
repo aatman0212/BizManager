@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Truck,
   Plus,
@@ -19,6 +20,7 @@ import {
 import api from '../api';
 
 export default function Suppliers() {
+  const location = useLocation();
   const [suppliers, setSuppliers] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [products, setProducts] = useState([]);
@@ -81,6 +83,26 @@ export default function Suppliers() {
   useEffect(() => {
     loadData();
   }, []);
+
+  // Pre-fill Draft Purchase Order when navigated from Reorder Forecaster or Copilot
+  useEffect(() => {
+    const draft = location.state?.draftPOItems;
+    if (!loading && Array.isArray(draft) && draft.length > 0) {
+      setPoForm({
+        supplierId: suppliers[0]?.id || '',
+        items: draft.map((it) => ({
+          productId: it.productId,
+          qty: Number(it.qty || 1),
+          unitCost: Number(it.unitCost || 0)
+        })),
+        amountPaid: 0,
+        paymentMode: 'CASH',
+        notes: 'Drafted via AI Reorder Forecaster'
+      });
+      setShowPOModal(true);
+      window.history.replaceState({}, document.title);
+    }
+  }, [loading, location.state, suppliers]);
 
   const handleCreateSupplier = async (e) => {
     e.preventDefault();
@@ -413,7 +435,7 @@ export default function Suppliers() {
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <div className="modal-title-group">
-                <div className="modal-icon-badge" style={{ background: '#e0e7ff', color: '#4338ca' }}>
+                <div className="modal-icon-badge" style={{ background: 'var(--primary-light)', color: 'var(--primary)' }}>
                   <Truck size={20} />
                 </div>
                 <div>

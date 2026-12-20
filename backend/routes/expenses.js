@@ -34,7 +34,8 @@ router.get('/', auth, (req, res) => {
 
     res.json(expenses);
   } catch (err) {
-    res.status(500).json({ message: 'Error fetching expenses', error: err.message });
+    console.error('[EXPENSES FETCH ERROR]', err);
+    res.status(500).json({ message: 'Error fetching expenses.' });
   }
 });
 
@@ -80,7 +81,8 @@ router.get('/stats', auth, (req, res) => {
       recentExpenses: expenses.slice(0, 5)
     });
   } catch (err) {
-    res.status(500).json({ message: 'Error calculating expense stats', error: err.message });
+    console.error('[EXPENSES STATS ERROR]', err);
+    res.status(500).json({ message: 'Error calculating expense stats.' });
   }
 });
 
@@ -110,7 +112,8 @@ router.post('/', auth, (req, res) => {
     syncExpense(newExpense);
     res.status(201).json(newExpense);
   } catch (err) {
-    res.status(500).json({ message: 'Error adding expense', error: err.message });
+    console.error('[EXPENSES ADD ERROR]', err);
+    res.status(500).json({ message: 'Error adding expense.' });
   }
 });
 
@@ -133,7 +136,8 @@ router.delete('/:id', auth, (req, res) => {
     deleteFromMySQL('expenses', req.params.id);
     res.json({ message: 'Expense deleted successfully.' });
   } catch (err) {
-    res.status(500).json({ message: 'Error deleting expense', error: err.message });
+    console.error('[EXPENSES DELETE ERROR]', err);
+    res.status(500).json({ message: 'Error deleting expense.' });
   }
 });
 

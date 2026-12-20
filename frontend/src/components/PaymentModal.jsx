@@ -13,7 +13,9 @@ import {
   Lock
 } from 'lucide-react';
 import QRCode from 'qrcode';
+import api from '../api';
 import { getUpiPaymentUrl, formatCurrency } from '../utils/pdfGenerator';
+import { openRazorpayCheckout } from '../utils/razorpay';
 
 export default function PaymentModal({
   isOpen,
@@ -23,6 +25,7 @@ export default function PaymentModal({
   summary = {}, // { subtotal, discountTotal, taxTotal, taxRate, taxMode, grandTotal }
   business = {},
   paymentMethod = 'UPI', // Passed from POS screen selection
+  initialAmountPaid,
   onConfirmCheckout,
   submitting = false
 }) {
@@ -33,30 +36,50 @@ export default function PaymentModal({
 
   // Active payment method strictly follows POS selection
   const activeMethod = paymentMethod === 'Credit/Due' ? 'Credit' : (paymentMethod || 'UPI');
+  const resolvedInitialPaid =
+    activeMethod === 'Credit'
+      ? 0
+      : Math.max(0, Math.min(grandTotal, initialAmountPaid !== undefined ? Number(initialAmountPaid) : grandTotal));
 
   // Amount Inputs
-  const [amountPaid, setAmountPaid] = useState(grandTotal);
-  const [cashTendered, setCashTendered] = useState(grandTotal);
+  const [amountPaid, setAmountPaid] = useState(resolvedInitialPaid);
+  const [cashTendered, setCashTendered] = useState(resolvedInitialPaid);
   const [cardRef, setCardRef] = useState('');
   const [notes, setNotes] = useState('');
 
-  // UPI QR Code
+  // UPI QR Code & Razorpay Gateway
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [upiCopied, setUpiCopied] = useState(false);
+  const [razorpayEnabled, setRazorpayEnabled] = useState(false);
+  const [razorpayProcessing, setRazorpayProcessing] = useState(false);
+  const [gatewayError, setGatewayError] = useState('');
 
-  // Sync default amount when modal opens or total changes
+  // Sync default amount when modal opens or total/initialAmountPaid changes
   useEffect(() => {
-    setAmountPaid(grandTotal);
-    setCashTendered(grandTotal);
-  }, [grandTotal, isOpen, paymentMethod]);
+    setAmountPaid(resolvedInitialPaid);
+    setCashTendered(resolvedInitialPaid);
+    setGatewayError('');
+    api
+      .get('/payments/config')
+      .then((res) => setRazorpayEnabled(Boolean(res.data?.razorpayEnabled)))
+      .catch(() => setRazorpayEnabled(false));
+  }, [grandTotal, isOpen, paymentMethod, initialAmountPaid]);
 
-  // Generate UPI QR Code dynamically (LOCKED strictly to grandTotal)
+  const calculatedPaid =
+    activeMethod === 'Credit'
+      ? 0
+      : Math.max(0, Math.min(grandTotal, Number(amountPaid) || 0));
+  const pendingBalance = Math.max(0, grandTotal - calculatedPaid);
+  const changeToReturn = activeMethod === 'Cash' ? Math.max(0, (Number(cashTendered) || 0) - grandTotal) : 0;
+
+  // Generate UPI QR Code dynamically for the exact amount being paid now (supports partial & full)
   useEffect(() => {
     if (activeMethod === 'UPI') {
+      const qrAmount = calculatedPaid > 0 ? calculatedPaid : grandTotal;
       const fakeInvForQr = {
         invoiceNumber: 'BILL',
-        grandTotal: grandTotal,
-        balance: grandTotal
+        grandTotal: qrAmount,
+        balance: qrAmount
       };
 
       const upiLink = getUpiPaymentUrl(fakeInvForQr, business);
@@ -68,11 +91,12 @@ export default function PaymentModal({
         setQrDataUrl('');
       }
     }
-  }, [grandTotal, activeMethod, business]);
+  }, [grandTotal, calculatedPaid, activeMethod, business]);
 
-  // Calculations
-  const calculatedPaid = activeMethod === 'Credit' ? 0 : (activeMethod === 'Cash' ? (Number(amountPaid) || 0) : grandTotal);
-  const changeToReturn = activeMethod === 'Cash' ? Math.max(0, (Number(cashTendered) || 0) - grandTotal) : 0;
+  const updateCashTendered = (nextVal) => {
+    setCashTendered(nextVal);
+    setAmountPaid(Math.min(grandTotal, Math.max(0, Number(nextVal) || 0)));
+  };
 
   const handleCopyUpi = () => {
     if (business.upiId) {
@@ -87,11 +111,68 @@ export default function PaymentModal({
       paymentMethod: activeMethod === 'Credit' ? 'Credit/Due' : activeMethod,
       amountPaid: calculatedPaid,
       cashAmount: activeMethod === 'Cash' ? calculatedPaid : 0,
-      upiAmount: activeMethod === 'UPI' ? grandTotal : 0,
-      cardAmount: activeMethod === 'Card' ? grandTotal : 0,
-      notes: notes.trim()
+      upiAmount: activeMethod === 'UPI' ? calculatedPaid : 0,
+      cardAmount: activeMethod === 'Card' ? calculatedPaid : 0,
+      notes: [cardRef.trim() ? `Ref: ${cardRef.trim()}` : '', notes.trim()].filter(Boolean).join(' • ')
     };
     onConfirmCheckout(payload);
+  };
+
+  const handlePayWithRazorpay = async () => {
+    if (calculatedPaid < 1) {
+      setGatewayError('Minimum online Razorpay payment amount is 1.00.');
+      return;
+    }
+    setRazorpayProcessing(true);
+    setGatewayError('');
+    try {
+      const orderRes = await api.post('/payments/razorpay/order', {
+        amount: calculatedPaid,
+        customerId: customer?.id || 'WALK_IN'
+      });
+      const order = orderRes.data;
+
+      const rzpResponse = await openRazorpayCheckout({
+        keyId: order.keyId,
+        orderId: order.orderId,
+        amountPaise: order.amount,
+        currency: order.currency,
+        businessName: business?.businessName || 'BizManager',
+        description: `POS Sale - ${customer?.name || 'Walk-in Customer'}`,
+        prefill: {
+          name: customer?.name,
+          contact: customer?.phone
+        }
+      });
+
+      const verifyRes = await api.post('/payments/razorpay/verify', {
+        ...rzpResponse,
+        customerId: customer?.id || undefined,
+        amount: order.amountRupees,
+        method: activeMethod
+      });
+
+      onConfirmCheckout({
+        paymentMethod: activeMethod,
+        amountPaid: calculatedPaid,
+        cashAmount: 0,
+        upiAmount: activeMethod === 'UPI' ? calculatedPaid : 0,
+        cardAmount: activeMethod === 'Card' ? calculatedPaid : 0,
+        notes: [
+          `Razorpay Verified (${verifyRes.data?.paymentId || rzpResponse.razorpay_payment_id})`,
+          cardRef.trim() ? `Ref: ${cardRef.trim()}` : '',
+          notes.trim()
+        ]
+          .filter(Boolean)
+          .join(' • ')
+      });
+    } catch (err) {
+      if (!err?.cancelled) {
+        setGatewayError(err.response?.data?.message || err.message || 'Razorpay payment failed.');
+      }
+    } finally {
+      setRazorpayProcessing(false);
+    }
   };
 
   return (
@@ -102,7 +183,7 @@ export default function PaymentModal({
           <div>
             <div className="flex-align-gap">
               <span className="payment-badge-pill">
-                {activeMethod === 'UPI' ? '📱 UPI PAYMENT' : activeMethod === 'Cash' ? '💵 CASH PAYMENT' : activeMethod === 'Card' ? '💳 CARD PAYMENT' : '⏳ CREDIT / DUE'}
+                {activeMethod === 'UPI' ? 'UPI PAYMENT' : activeMethod === 'Cash' ? 'CASH PAYMENT' : activeMethod === 'Card' ? 'CARD PAYMENT' : 'CREDIT / DUE'}
               </span>
               <h3 className="modal-title m-0">Collect Payment</h3>
             </div>
@@ -126,6 +207,13 @@ export default function PaymentModal({
               {summary.taxTotal > 0 && <span> • GST ({summary.taxRate}% {summary.taxMode === 'inclusive' ? 'Incl.' : ''}): {formatCurrency(summary.taxTotal, currency)}</span>}
             </div>
           </div>
+
+          {gatewayError && (
+            <div className="alert alert-error mb-3">
+              <AlertCircle size={16} />
+              <span>{gatewayError}</span>
+            </div>
+          )}
 
           {/* 1. UPI QR Code Gateway View */}
           {activeMethod === 'UPI' && (
@@ -159,54 +247,80 @@ export default function PaymentModal({
                     </div>
                   </div>
 
-                  {/* LOCKED READ-ONLY BILL AMOUNT */}
+                  {/* PARTIAL OR FULL UPI AMOUNT */}
                   <div className="upi-meta-group mt-3">
-                    <label style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <Lock size={12} /> Fixed Bill Amount ({currency})
+                    <label style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
+                      Amount Paying Now via UPI ({currency})
                     </label>
-                    <div style={{
-                      background: '#f1f5f9',
-                      border: '1.5px solid #cbd5e1',
-                      borderRadius: '8px',
-                      padding: '8px 12px',
-                      fontSize: '1.2rem',
-                      fontWeight: 800,
-                      color: '#1e293b'
-                    }}>
-                      {formatCurrency(grandTotal, currency)}
-                    </div>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      max={grandTotal}
+                      className="form-control font-bold"
+                      style={{ fontSize: '1.15rem', padding: '8px 12px' }}
+                      value={amountPaid}
+                      onChange={(e) => setAmountPaid(e.target.value)}
+                    />
+                    {pendingBalance > 0 && (
+                      <div className="text-warning" style={{ fontSize: '0.8rem', fontWeight: 700, marginTop: '4px' }}>
+                        Pending Balance (Partial Bill): {formatCurrency(pendingBalance, currency)}
+                      </div>
+                    )}
                   </div>
 
                   <div className="upi-status-indicator mt-3">
                     <CheckCircle size={16} className="text-success" />
-                    <span style={{ fontSize: '0.78rem' }}>Customer will see exact bill amount <strong>{formatCurrency(grandTotal, currency)}</strong> on their UPI app</span>
+                    <span style={{ fontSize: '0.78rem' }}>Customer will see <strong>{formatCurrency(calculatedPaid, currency)}</strong> on their UPI app</span>
                   </div>
                 </div>
               </div>
 
               {/* SINGLE CLEAR CONFIRM BUTTON */}
-              <div className="mt-4 pt-3 border-top">
+              <div className="mt-4 pt-3 border-top" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {razorpayEnabled && calculatedPaid >= 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%', padding: '12px', fontSize: '0.98rem', fontWeight: 700 }}
+                    disabled={submitting || razorpayProcessing}
+                    onClick={handlePayWithRazorpay}
+                  >
+                    <CreditCard size={18} />
+                    <span>
+                      {razorpayProcessing
+                        ? 'Verifying Razorpay Payment...'
+                        : `Pay ${formatCurrency(calculatedPaid, currency)} via Razorpay Checkout`}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className="btn btn-primary"
                   style={{
                     width: '100%',
-                    padding: '14px',
-                    fontSize: '1.05rem',
-                    fontWeight: 800,
-                    background: 'linear-gradient(180deg, #10b981 0%, #059669 100%)',
+                    padding: '13px',
+                    fontSize: '1rem',
+                    fontWeight: 700,
+                    background: '#059669',
                     borderColor: '#047857',
-                    boxShadow: '0 4px 0 #047857, 0 8px 16px rgba(5, 150, 105, 0.35)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: '8px'
                   }}
-                  disabled={submitting}
+                  disabled={submitting || razorpayProcessing}
                   onClick={handleFinalSubmit}
                 >
                   <CheckCircle size={20} />
-                  <span>{submitting ? 'Processing Payment...' : `Confirm UPI Payment Received (${formatCurrency(grandTotal, currency)})`}</span>
+                  <span>
+                    {submitting
+                      ? 'Processing Payment...'
+                      : pendingBalance > 0
+                      ? `Save Partial UPI Bill (Paid ${formatCurrency(calculatedPaid, currency)}, Due ${formatCurrency(pendingBalance, currency)})`
+                      : `Confirm UPI Payment Received (${formatCurrency(calculatedPaid, currency)})`}
+                  </span>
                 </button>
               </div>
             </div>
@@ -238,10 +352,7 @@ export default function PaymentModal({
                     className="form-control font-bold"
                     style={{ fontSize: '1.2rem', padding: '10px 12px' }}
                     value={cashTendered}
-                    onChange={(e) => {
-                      setCashTendered(e.target.value);
-                      setAmountPaid(Math.min(grandTotal, Number(e.target.value) || 0));
-                    }}
+                    onChange={(e) => updateCashTendered(e.target.value)}
                     autoFocus
                   />
                 </div>
@@ -250,22 +361,32 @@ export default function PaymentModal({
               {/* Quick Cash Denomination Buttons */}
               <div className="quick-denominations-row mt-2">
                 <span className="deno-label">Quick Tender:</span>
-                <button type="button" className="btn-deno" onClick={() => { setCashTendered(grandTotal); setAmountPaid(grandTotal); }}>
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(grandTotal)}>
                   Exact ({currency}{grandTotal})
                 </button>
-                <button type="button" className="btn-deno" onClick={() => setCashTendered(Number(cashTendered || 0) + 100)}>
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Number(cashTendered || 0) + 100)}>
                   +100
                 </button>
-                <button type="button" className="btn-deno" onClick={() => setCashTendered(Number(cashTendered || 0) + 500)}>
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Number(cashTendered || 0) + 500)}>
                   +500
                 </button>
-                <button type="button" className="btn-deno" onClick={() => setCashTendered(Math.ceil(grandTotal / 500) * 500)}>
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Math.ceil(grandTotal / 500) * 500)}>
                   Round 500
                 </button>
-                <button type="button" className="btn-deno" onClick={() => setCashTendered(Math.ceil(grandTotal / 1000) * 1000)}>
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Math.ceil(grandTotal / 1000) * 1000)}>
                   Round 1000
                 </button>
               </div>
+
+              {/* Pending Balance Box (when partial cash payment) */}
+              {pendingBalance > 0 && (
+                <div className="alert alert-warning mt-3 m-0">
+                  <AlertCircle size={16} />
+                  <span>
+                    <strong>Partial Payment:</strong> {formatCurrency(pendingBalance, currency)} will remain as pending balance.
+                  </span>
+                </div>
+              )}
 
               {/* Change Return Box */}
               {Number(cashTendered) > grandTotal && (
@@ -276,54 +397,80 @@ export default function PaymentModal({
               )}
 
               {/* SINGLE CLEAR CONFIRM BUTTON */}
-              <div className="mt-4 pt-3 border-top">
+              <div className="mt-4 pt-3 border-top" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {razorpayEnabled && calculatedPaid >= 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%', padding: '12px', fontSize: '0.98rem', fontWeight: 700 }}
+                    disabled={submitting || razorpayProcessing}
+                    onClick={handlePayWithRazorpay}
+                  >
+                    <CreditCard size={18} />
+                    <span>
+                      {razorpayProcessing
+                        ? 'Verifying Razorpay Payment...'
+                        : `Pay ${formatCurrency(calculatedPaid, currency)} via Razorpay Checkout`}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className="btn btn-primary"
                   style={{
                     width: '100%',
-                    padding: '14px',
-                    fontSize: '1.05rem',
-                    fontWeight: 800,
-                    background: 'linear-gradient(180deg, #10b981 0%, #059669 100%)',
+                    padding: '13px',
+                    fontSize: '1rem',
+                    fontWeight: 700,
+                    background: '#059669',
                     borderColor: '#047857',
-                    boxShadow: '0 4px 0 #047857, 0 8px 16px rgba(5, 150, 105, 0.35)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: '8px'
                   }}
-                  disabled={submitting}
+                  disabled={submitting || razorpayProcessing}
                   onClick={handleFinalSubmit}
                 >
                   <CheckCircle size={20} />
-                  <span>{submitting ? 'Processing Payment...' : `Confirm Cash Received (${formatCurrency(calculatedPaid, currency)})`}</span>
+                  <span>
+                    {submitting
+                      ? 'Processing Payment...'
+                      : pendingBalance > 0
+                      ? `Save Partial Cash Bill (Paid ${formatCurrency(calculatedPaid, currency)}, Due ${formatCurrency(pendingBalance, currency)})`
+                      : `Confirm Cash Received (${formatCurrency(calculatedPaid, currency)})`}
+                  </span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* 3. Card Payment View */}
-          {activeMethod === 'Card' && (
+          {/* 3. Card / Bank Transfer / Cheque Payment View */}
+          {['Card', 'Bank Transfer', 'Cheque'].includes(activeMethod) && (
             <div className="payment-tab-content-card" style={{ background: '#ffffff', border: '1.5px solid #cbd5e1' }}>
               <div className="form-grid">
                 <div className="form-group">
-                  <label className="form-label">Amount Charged ({currency})</label>
-                  <div style={{
-                    background: '#f1f5f9',
-                    border: '1.5px solid #cbd5e1',
-                    borderRadius: '8px',
-                    padding: '10px 14px',
-                    fontSize: '1.2rem',
-                    fontWeight: 800,
-                    color: '#1e293b'
-                  }}>
-                    {formatCurrency(grandTotal, currency)}
-                  </div>
+                  <label className="form-label">Amount Paid Now ({currency})</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    max={grandTotal}
+                    className="form-control font-bold"
+                    style={{ fontSize: '1.2rem', padding: '10px 12px' }}
+                    value={amountPaid}
+                    onChange={(e) => setAmountPaid(e.target.value)}
+                  />
+                  {pendingBalance > 0 && (
+                    <div className="text-warning" style={{ fontSize: '0.8rem', fontWeight: 700, marginTop: '4px' }}>
+                      Pending Balance (Partial Bill): {formatCurrency(pendingBalance, currency)}
+                    </div>
+                  )}
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Card Auth / Txn Reference (Optional)</label>
+                  <label className="form-label">{activeMethod} Reference / Cheque # (Optional)</label>
                   <input
                     type="text"
                     placeholder="e.g. TXN-8942"
@@ -335,28 +482,48 @@ export default function PaymentModal({
               </div>
 
               {/* SINGLE CLEAR CONFIRM BUTTON */}
-              <div className="mt-4 pt-3 border-top">
+              <div className="mt-4 pt-3 border-top" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {razorpayEnabled && calculatedPaid >= 1 && ['Card', 'Bank Transfer'].includes(activeMethod) && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%', padding: '12px', fontSize: '0.98rem', fontWeight: 700 }}
+                    disabled={submitting || razorpayProcessing}
+                    onClick={handlePayWithRazorpay}
+                  >
+                    <CreditCard size={18} />
+                    <span>
+                      {razorpayProcessing
+                        ? 'Verifying Razorpay Payment...'
+                        : `Pay ${formatCurrency(calculatedPaid, currency)} via Razorpay Checkout`}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className="btn btn-primary"
                   style={{
                     width: '100%',
-                    padding: '14px',
-                    fontSize: '1.05rem',
-                    fontWeight: 800,
-                    background: 'linear-gradient(180deg, #6366f1 0%, #4f46e5 100%)',
-                    borderColor: '#4338ca',
-                    boxShadow: '0 4px 0 #3730a3, 0 8px 16px rgba(79, 70, 229, 0.35)',
+                    padding: '13px',
+                    fontSize: '1rem',
+                    fontWeight: 700,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: '8px'
                   }}
-                  disabled={submitting}
+                  disabled={submitting || razorpayProcessing}
                   onClick={handleFinalSubmit}
                 >
                   <CheckCircle size={20} />
-                  <span>{submitting ? 'Processing Payment...' : `Confirm Card Payment (${formatCurrency(grandTotal, currency)})`}</span>
+                  <span>
+                    {submitting
+                      ? 'Processing Payment...'
+                      : pendingBalance > 0
+                      ? `Save Partial ${activeMethod} Bill (Paid ${formatCurrency(calculatedPaid, currency)}, Due ${formatCurrency(pendingBalance, currency)})`
+                      : `Confirm ${activeMethod} Payment (${formatCurrency(calculatedPaid, currency)})`}
+                  </span>
                 </button>
               </div>
             </div>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Store, Mail, Lock, Eye, EyeOff, ArrowRight, CheckCircle2, Zap, Sparkles } from 'lucide-react';
+import { Store, Mail, Lock, Eye, EyeOff, ArrowRight, CheckCircle2, ReceiptText, MessageSquare } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function Login() {
@@ -28,47 +28,45 @@ export default function Login() {
 
   return (
     <div className="auth-container">
-      {/* Left Branding Showcase Hero */}
+      {/* Left Branding Panel */}
       <div className="auth-hero-panel">
-        <div className="auth-hero-glow"></div>
         <div className="auth-hero-content">
           <div className="auth-brand-badge">
             <div className="brand-logo-icon">
-              <Store size={22} />
+              <Store size={20} />
             </div>
             <span className="brand-name">BizManager</span>
-            <span className="brand-version">PRO</span>
           </div>
 
           <h1 className="auth-hero-title">
-            Smart Business Records & Billing Made Effortless.
+            POS billing, inventory, and accounts in one workspace.
           </h1>
           <p className="auth-hero-subtitle">
-            Everything your business needs in one unified hub — customer CRM, real-time stock alerts, multi-item POS billing, instant PDF receipts, and 1-click SMS.
+            Run daily counter billing, track stock levels and supplier purchases, and follow up on pending customer dues without switching tools.
           </p>
 
           <div className="auth-feature-list">
             <div className="auth-feature-item">
-              <div className="feature-icon-wrap"><Zap size={16} /></div>
+              <div className="feature-icon-wrap"><ReceiptText size={16} /></div>
               <div>
-                <strong>Point of Sale & PDF Bills</strong>
-                <p>Generate professional GST invoices and downloadable PDF receipts in seconds.</p>
+                <strong>POS Billing &amp; GST Invoices</strong>
+                <p>Issue itemized GST bills, thermal receipts, and downloadable PDF invoices.</p>
               </div>
             </div>
 
             <div className="auth-feature-item">
               <div className="feature-icon-wrap"><CheckCircle2 size={16} /></div>
               <div>
-                <strong>Inventory & Low Stock Alerts</strong>
-                <p>Track stock levels with automatic deductions and real-time replenishment alerts.</p>
+                <strong>Real-Time Stock Tracking</strong>
+                <p>Automatic stock deductions on every sale with low-stock restock alerts.</p>
               </div>
             </div>
 
             <div className="auth-feature-item">
-              <div className="feature-icon-wrap"><Sparkles size={16} /></div>
+              <div className="feature-icon-wrap"><MessageSquare size={16} /></div>
               <div>
-                <strong>1-Click SMS Messaging</strong>
-                <p>Send instant payment reminders & invoice summaries with one click.</p>
+                <strong>Customer Dues &amp; Reminders</strong>
+                <p>Record partial payments, generate UPI links, and send balance reminders.</p>
               </div>
             </div>
           </div>
@@ -79,8 +77,8 @@ export default function Login() {
       <div className="auth-form-panel">
         <div className="auth-card-box">
           <div className="auth-header">
-            <h2>Welcome Back</h2>
-            <p>Log in to access your business workstation</p>
+            <h2>Sign in</h2>
+            <p>Access your store workspace</p>
           </div>
 
           {error && (
@@ -106,7 +104,12 @@ export default function Login() {
             </div>
 
             <div className="auth-field-group">
-              <label className="auth-field-label">Password</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label className="auth-field-label">Password</label>
+                <Link to="/forgot-password" className="auth-link-highlight" style={{ fontSize: '0.8rem' }}>
+                  Forgot Password?
+                </Link>
+              </div>
               <div className="auth-input-wrapper">
                 <Lock size={18} className="auth-input-icon-left" />
                 <input
@@ -134,8 +137,8 @@ export default function Login() {
                 <span className="btn-loading-dots">Signing In...</span>
               ) : (
                 <>
-                  <span>Sign In to BizManager</span>
-                  <ArrowRight size={18} />
+                  <span>Sign In</span>
+                  <ArrowRight size={17} />
                 </>
               )}
             </button>

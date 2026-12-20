@@ -5,8 +5,7 @@ import {
   MessageSquare,
   X,
   Receipt,
-  ArrowRight,
-  Sparkles
+  ArrowRight
 } from 'lucide-react';
 import { formatCurrency, printThermalReceipt, downloadInvoicePDF } from '../utils/pdfGenerator';
 
@@ -194,12 +193,11 @@ export default function ReceiptPromptModal({
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 cursor: 'pointer',
-                boxShadow: '0 2px 0 #cbd5e1',
                 transition: 'all 0.15s ease'
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div style={{ background: '#f1f5f9', padding: '6px', borderRadius: '6px', color: '#4f46e5' }}>
+                <div style={{ background: 'var(--primary-light)', padding: '6px', borderRadius: '6px', color: 'var(--primary)' }}>
                   <Download size={18} />
                 </div>
                 <span>Download A4 PDF Tax Invoice</span>
@@ -225,7 +223,6 @@ export default function ReceiptPromptModal({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   cursor: 'pointer',
-                  boxShadow: '0 2px 0 #86efac',
                   transition: 'all 0.15s ease'
                 }}
               >
@@ -259,7 +256,7 @@ export default function ReceiptPromptModal({
               transition: 'all 0.15s ease'
             }}
           >
-            ✕ No Receipt / Start Next Sale
+            No Receipt / Start Next Sale
           </button>
         </div>
       </div>

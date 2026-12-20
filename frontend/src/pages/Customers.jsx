@@ -427,7 +427,7 @@ export default function Customers() {
                         <div className="history-drawer-content">
                           <div className="history-drawer-header">
                             <h4>
-                              📜 Purchase History for {c.name} ({c.invoices?.length || 0} Bills)
+                              Purchase History for {c.name} ({c.invoices?.length || 0} Bills)
                             </h4>
                             {c.totalBalance > 0 && (
                               <button

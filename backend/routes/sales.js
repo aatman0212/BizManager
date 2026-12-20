@@ -2,8 +2,17 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { syncInvoice, syncStockLog, syncProduct, deleteFromMySQL } = require('../mysql_sync');
+const { requireRole } = require('../middleware/auth');
 
 const router = express.Router();
+
+function actorFromReq(req) {
+  return {
+    userId: req.user?.userId || null,
+    name: req.user?.userName || req.user?.email || 'Owner',
+    role: req.user?.role || 'OWNER'
+  };
+}
 
 // Helper to generate Invoice Number (e.g. INV-20260826-0001)
 function generateInvoiceNumber(businessId, prefix = 'INV') {
@@ -120,20 +129,74 @@ router.post('/invoice', (req, res) => {
     }
   }
 
-  // 1. Stock Validation for all items
+  // 1. Stock & Pricing Validation for all items (never trust client-submitted totals)
   const products = db.get('products').filter({ businessId }).value() || [];
   const stockErrors = [];
+  const isCashier = req.user?.role === 'CASHIER';
+  const normalizedItems = [];
 
   for (const item of items) {
+    const qty = Number(item.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return res.status(400).json({ message: `Invalid quantity for "${item.productName || 'item'}".` });
+    }
+
+    const itemDiscPct = Number(item.discount || 0);
+    if (!Number.isFinite(itemDiscPct) || itemDiscPct < 0 || itemDiscPct > 100) {
+      return res.status(400).json({ message: 'Item discount must be between 0% and 100%.' });
+    }
+
     if (item.productId) {
       const prod = products.find(p => p.id === item.productId);
       if (!prod) {
         stockErrors.push(`Product "${item.productName || 'Unknown'}" not found.`);
-      } else if (Number(item.quantity) > prod.quantity) {
-        stockErrors.push(
-          `Insufficient stock for "${prod.name}". Requested: ${item.quantity}, Available: ${prod.quantity}.`
-        );
+        continue;
       }
+      if (qty > prod.quantity) {
+        stockErrors.push(
+          `Insufficient stock for "${prod.name}". Requested: ${qty}, Available: ${prod.quantity}.`
+        );
+        continue;
+      }
+
+      // Cashiers always bill at catalog price; Owners/Managers may override only with non-negative price
+      const catalogPrice = Number(prod.price || 0);
+      const clientPrice = item.unitPrice !== undefined ? Number(item.unitPrice) : catalogPrice;
+      if (!isCashier && (!Number.isFinite(clientPrice) || clientPrice < 0)) {
+        return res.status(400).json({ message: `Invalid unit price for "${prod.name}".` });
+      }
+      const resolvedUnitPrice = isCashier ? catalogPrice : clientPrice;
+      const lineTotal = Number((qty * resolvedUnitPrice * (1 - itemDiscPct / 100)).toFixed(2));
+
+      normalizedItems.push({
+        productId: prod.id,
+        productName: prod.name,
+        sku: prod.sku || '',
+        quantity: qty,
+        unitPrice: resolvedUnitPrice,
+        discount: itemDiscPct,
+        taxRate: Number(taxRate || 0),
+        total: lineTotal
+      });
+    } else {
+      if (isCashier) {
+        return res.status(403).json({ message: 'Cashiers must select products from the inventory catalog.' });
+      }
+      const clientPrice = Number(item.unitPrice || 0);
+      if (!Number.isFinite(clientPrice) || clientPrice < 0) {
+        return res.status(400).json({ message: `Invalid unit price for "${item.productName || 'item'}".` });
+      }
+      const lineTotal = Number((qty * clientPrice * (1 - itemDiscPct / 100)).toFixed(2));
+      normalizedItems.push({
+        productId: null,
+        productName: String(item.productName || 'Custom Item').slice(0, 200),
+        sku: String(item.sku || '').slice(0, 64),
+        quantity: qty,
+        unitPrice: clientPrice,
+        discount: itemDiscPct,
+        taxRate: Number(taxRate || 0),
+        total: lineTotal
+      });
     }
   }
 
@@ -141,13 +204,41 @@ router.post('/invoice', (req, res) => {
     return res.status(400).json({ message: stockErrors.join(' ') });
   }
 
-  // Calculate totals safely
-  const calculatedSubtotal = Number(subtotal) || items.reduce((sum, it) => sum + (Number(it.quantity) * Number(it.unitPrice || 0)), 0);
-  const calculatedDiscount = Number(discountTotal) || 0;
-  const calculatedTax = Number(taxTotal) || 0;
-  const calculatedGrandTotal = Number(grandTotal) || (calculatedSubtotal - calculatedDiscount + calculatedTax);
-  const paid = Math.min(Number(amountPaid) || 0, calculatedGrandTotal);
-  const balance = Math.max(0, calculatedGrandTotal - paid);
+  // Recompute subtotal, discount, tax, grandTotal, and balance strictly server-side
+  const rawCartTotal = normalizedItems.reduce((sum, it) => sum + it.total, 0);
+  const reqDiscount = Number(discountTotal || 0);
+  if (!Number.isFinite(reqDiscount) || reqDiscount < 0) {
+    return res.status(400).json({ message: 'Discount cannot be negative.' });
+  }
+  const calculatedDiscount = Number(Math.min(rawCartTotal, reqDiscount).toFixed(2));
+  const postDiscountTotal = Math.max(0, Number((rawCartTotal - calculatedDiscount).toFixed(2)));
+
+  const rateNum = Number(taxRate || 0);
+  if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 100) {
+    return res.status(400).json({ message: 'Tax rate must be between 0% and 100%.' });
+  }
+  const resolvedTaxMode = req.body.taxMode === 'exclusive' ? 'exclusive' : 'inclusive';
+
+  let calculatedSubtotal;
+  let calculatedTax;
+  let calculatedGrandTotal;
+
+  if (resolvedTaxMode === 'inclusive' && rateNum > 0) {
+    calculatedGrandTotal = postDiscountTotal;
+    calculatedSubtotal = Number((postDiscountTotal / (1 + rateNum / 100)).toFixed(2));
+    calculatedTax = Number((calculatedGrandTotal - calculatedSubtotal).toFixed(2));
+  } else {
+    calculatedSubtotal = postDiscountTotal;
+    calculatedTax = Number(((postDiscountTotal * rateNum) / 100).toFixed(2));
+    calculatedGrandTotal = Number((calculatedSubtotal + calculatedTax).toFixed(2));
+  }
+
+  const reqPaid = Number(amountPaid || 0);
+  if (!Number.isFinite(reqPaid) || reqPaid < 0) {
+    return res.status(400).json({ message: 'Amount paid cannot be negative.' });
+  }
+  const paid = Number(Math.min(reqPaid, calculatedGrandTotal).toFixed(2));
+  const balance = Math.max(0, Number((calculatedGrandTotal - paid).toFixed(2)));
 
   let status = 'UNPAID';
   if (balance === 0 && calculatedGrandTotal > 0) {
@@ -179,20 +270,12 @@ router.post('/invoice', (req, res) => {
     customerPhone: custPhone,
     customerAddress: custAddress,
     customerGstin: custGstin,
-    items: items.map(it => ({
-      productId: it.productId || null,
-      productName: it.productName,
-      sku: it.sku || '',
-      quantity: Number(it.quantity),
-      unitPrice: Number(it.unitPrice),
-      discount: Number(it.discount || 0),
-      taxRate: Number(it.taxRate || 0),
-      total: Number(it.total || (Number(it.quantity) * Number(it.unitPrice)))
-    })),
+    items: normalizedItems,
     subtotal: calculatedSubtotal,
     discountTotal: calculatedDiscount,
     taxTotal: calculatedTax,
-    taxRate: Number(taxRate || 0),
+    taxRate: rateNum,
+    taxMode: resolvedTaxMode,
     grandTotal: calculatedGrandTotal,
     amountPaid: paid,
     balance,
@@ -204,6 +287,7 @@ router.post('/invoice', (req, res) => {
     notes: notes || (business?.invoiceNotes || 'Thank you for your business!'),
     date: invoiceDate,
     dueDate: dueDate || null,
+    createdBy: actorFromReq(req),
     paymentHistory
   };
 
@@ -232,6 +316,7 @@ router.post('/invoice', (req, res) => {
           previousQuantity: prevQty,
           newQuantity: newQty,
           reason: `Invoice #${invoiceNumber}`,
+          createdBy: actorFromReq(req),
           date: invoiceDate
         };
 
@@ -294,8 +379,166 @@ router.put('/invoice/:id/pay', (req, res) => {
   res.json(updatedInvoice);
 });
 
-// DELETE /api/sales/invoice/:id - cancel/delete invoice & restore stock
-router.delete('/invoice/:id', (req, res) => {
+// POST /api/sales/invoice/:id/return - process partial or full sales return / credit note (OWNER or MANAGER)
+router.post('/invoice/:id/return', requireRole('OWNER', 'MANAGER'), (req, res) => {
+  const businessId = req.user.businessId;
+  const invoice = db.get('invoices').find({ id: req.params.id, businessId }).value();
+  if (!invoice) return res.status(404).json({ message: 'Invoice not found.' });
+
+  const { items: returnItems = [], reason = 'Customer return', refundMethod = 'Cash' } = req.body || {};
+  if (!Array.isArray(returnItems) || returnItems.length === 0) {
+    return res.status(400).json({ message: 'Select at least one item and quantity to return.' });
+  }
+
+  // Track already-returned quantities per item key
+  const alreadyReturnedMap = {};
+  (invoice.returns || []).forEach((ret) => {
+    (ret.items || []).forEach((it) => {
+      const k = it.productId || `name:${(it.productName || '').toLowerCase()}`;
+      alreadyReturnedMap[k] = (alreadyReturnedMap[k] || 0) + Number(it.quantity || 0);
+    });
+  });
+
+  const validatedReturns = [];
+  let rawReturnSum = 0;
+
+  for (const reqItem of returnItems) {
+    const qty = Number(reqItem.quantity || 0);
+    if (qty <= 0) continue;
+
+    const orig = (invoice.items || []).find(
+      (it) =>
+        (reqItem.productId && it.productId === reqItem.productId) ||
+        (reqItem.productName && it.productName && it.productName.toLowerCase() === reqItem.productName.toLowerCase())
+    );
+    if (!orig) {
+      return res.status(400).json({ message: `Item "${reqItem.productName || reqItem.productId}" not found on invoice.` });
+    }
+
+    const key = orig.productId || `name:${(orig.productName || '').toLowerCase()}`;
+    const remainingReturnable = Number(orig.quantity || 0) - (alreadyReturnedMap[key] || 0);
+    if (qty > remainingReturnable) {
+      return res.status(400).json({
+        message: `Cannot return ${qty} of "${orig.productName}" (only ${remainingReturnable} remaining returnable).`
+      });
+    }
+
+    const effectiveUnitValue = Number(orig.total || Number(orig.quantity) * Number(orig.unitPrice || 0)) / Math.max(1, Number(orig.quantity || 1));
+    const lineValue = Number((effectiveUnitValue * qty).toFixed(2));
+    rawReturnSum += lineValue;
+    alreadyReturnedMap[key] = (alreadyReturnedMap[key] || 0) + qty;
+
+    validatedReturns.push({
+      productId: orig.productId || null,
+      productName: orig.productName,
+      sku: orig.sku || '',
+      quantity: qty,
+      unitPrice: Number(orig.unitPrice || 0),
+      lineValue
+    });
+  }
+
+  if (validatedReturns.length === 0) {
+    return res.status(400).json({ message: 'Please specify a positive return quantity.' });
+  }
+
+  const origItemsRawSum = (invoice.items || []).reduce(
+    (s, it) => s + Number(it.total || Number(it.quantity) * Number(it.unitPrice || 0)),
+    0
+  );
+  const ratio = origItemsRawSum > 0 ? Number(invoice.grandTotal || 0) / origItemsRawSum : 1;
+  const remainingRefundable = Math.max(0, Number(invoice.grandTotal || 0) - Number(invoice.returnedTotal || 0));
+  const creditAmount = Math.min(remainingRefundable, Number((rawReturnSum * ratio).toFixed(2)));
+
+  const now = new Date().toISOString();
+  const creditNoteNumber = `CN-${invoice.invoiceNumber}-${(invoice.returns?.length || 0) + 1}`;
+
+  // Restore inventory & write RETURN stockLogs
+  for (const retItem of validatedReturns) {
+    if (retItem.productId) {
+      const prod = db.get('products').find({ id: retItem.productId, businessId }).value();
+      if (prod) {
+        const prevQty = Number(prod.quantity || 0);
+        const newQty = prevQty + retItem.quantity;
+        db.get('products').find({ id: prod.id, businessId }).assign({ quantity: newQty }).write();
+        syncProduct(db.get('products').find({ id: prod.id, businessId }).value());
+
+        const retLog = {
+          id: uuidv4(),
+          businessId,
+          productId: prod.id,
+          productName: prod.name,
+          type: 'RETURN',
+          quantity: retItem.quantity,
+          previousQuantity: prevQty,
+          newQuantity: newQty,
+          reason: `${creditNoteNumber}: ${reason}`,
+          createdBy: actorFromReq(req),
+          date: now
+        };
+        db.get('stockLogs').push(retLog).write();
+        syncStockLog(retLog);
+      }
+    }
+  }
+
+  // Adjust pending balance first, then net amountPaid if cash/UPI refund needed
+  const currentBalance = Number(invoice.balance || 0);
+  const appliedToBalance = Math.min(currentBalance, creditAmount);
+  const refundAmount = Number(Math.max(0, creditAmount - appliedToBalance).toFixed(2));
+  const newBalance = Number(Math.max(0, currentBalance - appliedToBalance).toFixed(2));
+  const newAmountPaid = Number(Math.max(0, Number(invoice.amountPaid || 0) - refundAmount).toFixed(2));
+  const newReturnedTotal = Number((Number(invoice.returnedTotal || 0) + creditAmount).toFixed(2));
+
+  const allItemsReturned = (invoice.items || []).every((orig) => {
+    const k = orig.productId || `name:${(orig.productName || '').toLowerCase()}`;
+    return (alreadyReturnedMap[k] || 0) >= Number(orig.quantity || 0);
+  });
+  const newStatus = allItemsReturned ? 'RETURNED' : 'PARTIAL_RETURN';
+
+  const creditNote = {
+    id: uuidv4(),
+    creditNoteNumber,
+    date: now,
+    items: validatedReturns,
+    amount: creditAmount,
+    appliedToBalance,
+    refundAmount,
+    refundMethod,
+    reason,
+    createdBy: actorFromReq(req)
+  };
+
+  const updatedHistory = [...(invoice.paymentHistory || [])];
+  if (refundAmount > 0) {
+    updatedHistory.push({
+      id: uuidv4(),
+      amount: -refundAmount,
+      method: refundMethod,
+      notes: `Refund (${creditNoteNumber}): ${reason}`,
+      date: now
+    });
+  }
+
+  db.get('invoices')
+    .find({ id: invoice.id, businessId })
+    .assign({
+      returns: [...(invoice.returns || []), creditNote],
+      returnedTotal: newReturnedTotal,
+      amountPaid: newAmountPaid,
+      balance: newBalance,
+      status: newStatus,
+      paymentHistory: updatedHistory
+    })
+    .write();
+
+  const updatedInvoice = db.get('invoices').find({ id: invoice.id, businessId }).value();
+  syncInvoice(updatedInvoice);
+  res.json({ creditNote, invoice: updatedInvoice });
+});
+
+// DELETE /api/sales/invoice/:id - cancel/delete invoice & restore stock (OWNER or MANAGER)
+router.delete('/invoice/:id', requireRole('OWNER', 'MANAGER'), (req, res) => {
   const businessId = req.user.businessId;
   const invoice = db.get('invoices').find({ id: req.params.id, businessId }).value();
   if (!invoice) return res.status(404).json({ message: 'Invoice not found.' });
@@ -326,6 +569,7 @@ router.delete('/invoice/:id', (req, res) => {
             previousQuantity: prevQty,
             newQuantity: newQty,
             reason: `Cancelled Invoice #${invoice.invoiceNumber}`,
+            createdBy: actorFromReq(req),
             date: new Date().toISOString()
           }).write();
         }
@@ -344,20 +588,43 @@ router.get('/dashboard/stats', (req, res) => {
   const customers = db.get('customers').filter({ businessId }).value() || [];
   const products = db.get('products').filter({ businessId }).value() || [];
 
-  // Totals
+  // Totals (net of returns)
   const totalRevenue = invoices.reduce((sum, inv) => sum + (Number(inv.amountPaid) || 0), 0);
-  const totalBilled = invoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0);
+  const totalBilled = invoices.reduce((sum, inv) => sum + Math.max(0, (Number(inv.grandTotal) || 0) - (Number(inv.returnedTotal) || 0)), 0);
   const totalPending = invoices.reduce((sum, inv) => sum + (Number(inv.balance) || 0), 0);
 
   // Today's metrics
   const todayStr = new Date().toISOString().split('T')[0];
   const todayInvoices = invoices.filter(inv => inv.date && inv.date.startsWith(todayStr));
-  const todaySales = todayInvoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0);
+  const todaySales = todayInvoices.reduce((sum, inv) => sum + Math.max(0, (Number(inv.grandTotal) || 0) - (Number(inv.returnedTotal) || 0)), 0);
   const todayRevenue = todayInvoices.reduce((sum, inv) => sum + (Number(inv.amountPaid) || 0), 0);
 
   // Low stock products list
   const lowStockProducts = products.filter(p => Number(p.quantity) <= Number(p.lowStockThreshold || 5));
   const lowStockCount = lowStockProducts.length;
+
+  // Expiring / expired products (within 30 days)
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const expiringProducts = products
+    .filter(p => p.expiryDate)
+    .map(p => {
+      const exp = new Date(p.expiryDate);
+      exp.setHours(0, 0, 0, 0);
+      const daysToExpiry = Math.ceil((exp.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+      return {
+        id: p.id,
+        name: p.name,
+        batchNo: p.batchNo || '',
+        expiryDate: p.expiryDate,
+        quantity: p.quantity,
+        unit: p.unit || 'pcs',
+        daysToExpiry,
+        expiryStatus: daysToExpiry < 0 ? 'EXPIRED' : 'EXPIRING_SOON'
+      };
+    })
+    .filter(p => p.daysToExpiry <= 30)
+    .sort((a, b) => a.daysToExpiry - b.daysToExpiry);
 
   // Inventory total value
   const totalInventoryValue = products.reduce((sum, p) => sum + (Number(p.quantity) * Number(p.price || 0)), 0);
@@ -397,19 +664,23 @@ router.get('/dashboard/stats', (req, res) => {
     .sort((a, b) => new Date(b.date) - new Date(a.date))
     .slice(0, 7);
 
+  const isCashier = req.user.role === 'CASHIER';
+
   res.json({
-    totalRevenue,
-    totalBilled,
-    totalPending,
+    totalRevenue: isCashier ? 0 : totalRevenue,
+    totalBilled: isCashier ? 0 : totalBilled,
+    totalPending: isCashier ? 0 : totalPending,
     todaySales,
     todayRevenue,
     totalCustomers: customers.length,
     totalProducts: products.length,
     totalInvoices: invoices.length,
-    totalInventoryValue,
+    totalInventoryValue: isCashier ? 0 : totalInventoryValue,
     lowStockCount,
     lowStockProducts: lowStockProducts.slice(0, 10),
-    salesByDate,
+    expiringCount: expiringProducts.length,
+    expiringProducts: expiringProducts.slice(0, 10),
+    salesByDate: isCashier ? {} : salesByDate,
     topProducts,
     recentInvoices
   });
