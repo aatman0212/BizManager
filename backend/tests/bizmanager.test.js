@@ -742,6 +742,28 @@ test('Electronics account scoping: variant/color, IMEI intake, unlisted IMEI bil
   assert.equal(genSignup.status, 201);
   const genProfile = await req('GET', '/business/profile', null, genSignup.data.token);
   assert.equal(genProfile.data.electronicsSerialMode, false);
+  assert.equal(genProfile.data.disableLowStockAlerts, false);
+
+  // Sunny Electronics account disables low-stock alerts
+  const sunnySignup = await req('POST', '/auth/signup', {
+    businessName: 'Sunny Electronics',
+    ownerName: 'Ramesh',
+    email: 'rameshsatra18@gmail.com',
+    password: 'Password123!',
+    mobile: '9876500001'
+  });
+  assert.equal(sunnySignup.status, 201);
+  const sunnyProfile = await req('GET', '/business/profile', null, sunnySignup.data.token);
+  assert.equal(sunnyProfile.data.disableLowStockAlerts, true);
+  await req(
+    'POST',
+    '/products',
+    { name: 'Test 1pc Phone', price: 15000, quantity: 1, lowStockThreshold: 5 },
+    sunnySignup.data.token
+  );
+  const sunnyDash = await req('GET', '/sales/dashboard/stats', null, sunnySignup.data.token);
+  assert.equal(sunnyDash.data.lowStockCount, 0);
+  assert.equal(sunnyDash.data.disableLowStockAlerts, true);
 
   // Smart Electronics account gets electronicsSerialMode: true
   const elecSignup = await req('POST', '/auth/signup', {

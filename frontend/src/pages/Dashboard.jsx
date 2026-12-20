@@ -88,6 +88,7 @@ export default function Dashboard() {
   if (error) return <div className="page alert alert-error">{error}</div>;
 
   const currency = businessProfile.currency || '₹';
+  const hideLowStockAlerts = Boolean(businessProfile.disableLowStockAlerts || stats.disableLowStockAlerts);
   const maxDaily = Math.max(1, ...Object.values(stats.salesByDate || {}));
   const maxTop = Math.max(1, ...(stats.topProducts || []).map((p) => p.qty));
 
@@ -141,15 +142,17 @@ export default function Dashboard() {
           </div>
         )}
 
-        <div className={`stat-card ${stats.lowStockCount > 0 ? 'stat-danger' : ''}`}>
-          <div className={`stat-icon ${stats.lowStockCount > 0 ? 'stat-icon-danger' : 'stat-icon-primary'}`}>
-            <PackageX size={18} />
+        {!hideLowStockAlerts && (
+          <div className={`stat-card ${stats.lowStockCount > 0 ? 'stat-danger' : ''}`}>
+            <div className={`stat-icon ${stats.lowStockCount > 0 ? 'stat-icon-danger' : 'stat-icon-primary'}`}>
+              <PackageX size={18} />
+            </div>
+            <div>
+              <div className="stat-label">Low Stock Alerts</div>
+              <div className="stat-value">{stats.lowStockCount}</div>
+            </div>
           </div>
-          <div>
-            <div className="stat-label">Low Stock Alerts</div>
-            <div className="stat-value">{stats.lowStockCount}</div>
-          </div>
-        </div>
+        )}
 
         <div className="stat-card">
           <div className="stat-icon stat-icon-primary"><Users size={18} /></div>
@@ -171,7 +174,7 @@ export default function Dashboard() {
       {/* Actionable Low Stock Center */}
       {isManagerOrOwner && <BusinessCopilot />}
 
-      {isManagerOrOwner && forecast && (forecast.items || []).some((i) => i.urgency !== 'HEALTHY') && (
+      {!hideLowStockAlerts && isManagerOrOwner && forecast && (forecast.items || []).some((i) => i.urgency !== 'HEALTHY') && (
         <div className="dashboard-section-card mt-4" style={{ border: '1.5px solid #fde68a' }}>
           <div className="dashboard-section-header">
             <div className="flex-align-gap">
@@ -290,7 +293,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {stats.lowStockProducts && stats.lowStockProducts.length > 0 && (
+      {!hideLowStockAlerts && stats.lowStockProducts && stats.lowStockProducts.length > 0 && (
         <div className="dashboard-section-card alert-section mt-4">
           <div className="dashboard-section-header">
             <div className="flex-align-gap">

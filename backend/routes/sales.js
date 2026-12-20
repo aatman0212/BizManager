@@ -22,6 +22,14 @@ function isElectronicsBusiness(business) {
   );
 }
 
+function isLowStockAlertsDisabled(business) {
+  if (!business) return false;
+  return (
+    business.disableLowStockAlerts === true ||
+    String(business.email || '').trim().toLowerCase() === 'rameshsatra18@gmail.com'
+  );
+}
+
 // Helper to generate Invoice Number (e.g. INV-20260826-0001)
 function generateInvoiceNumber(businessId, prefix = 'INV') {
   const today = new Date();
@@ -734,6 +742,7 @@ router.delete('/invoice/:id', requireRole('OWNER', 'MANAGER'), (req, res) => {
 // GET /api/sales/dashboard/stats - rich analytics & alerts
 router.get('/dashboard/stats', (req, res) => {
   const businessId = req.user.businessId;
+  const business = db.get('businesses').find({ id: businessId }).value();
   const invoices = db.get('invoices').filter({ businessId }).value() || [];
   const customers = db.get('customers').filter({ businessId }).value() || [];
   const products = db.get('products').filter({ businessId }).value() || [];
@@ -750,7 +759,10 @@ router.get('/dashboard/stats', (req, res) => {
   const todayRevenue = todayInvoices.reduce((sum, inv) => sum + (Number(inv.amountPaid) || 0), 0);
 
   // Low stock products list
-  const lowStockProducts = products.filter(p => Number(p.quantity) <= Number(p.lowStockThreshold || 5));
+  const disableLowStockAlerts = isLowStockAlertsDisabled(business);
+  const lowStockProducts = disableLowStockAlerts
+    ? []
+    : products.filter(p => Number(p.quantity) <= Number(p.lowStockThreshold || 5));
   const lowStockCount = lowStockProducts.length;
 
   // Expiring / expired products (within 30 days)
@@ -826,6 +838,7 @@ router.get('/dashboard/stats', (req, res) => {
     totalProducts: products.length,
     totalInvoices: invoices.length,
     totalInventoryValue: isCashier ? 0 : totalInventoryValue,
+    disableLowStockAlerts,
     lowStockCount,
     lowStockProducts: lowStockProducts.slice(0, 10),
     expiringCount: expiringProducts.length,

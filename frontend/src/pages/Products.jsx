@@ -80,6 +80,7 @@ export default function Products() {
 
   const currency = businessProfile.currency || '₹';
   const isElectronics = Boolean(businessProfile.electronicsSerialMode);
+  const hideLowStockAlerts = Boolean(businessProfile.disableLowStockAlerts);
 
   const loadProductsAndLogs = async () => {
     setLoading(true);
@@ -114,8 +115,9 @@ export default function Products() {
 
   // Low stock products
   const lowStockItems = useMemo(() => {
+    if (hideLowStockAlerts) return [];
     return products.filter((p) => Number(p.quantity) <= Number(p.lowStockThreshold || 5));
-  }, [products]);
+  }, [products, hideLowStockAlerts]);
 
   // Helper to check expiry status
   const getExpiryInfo = (prod) => {
@@ -149,7 +151,7 @@ export default function Products() {
   // Filtered Products
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
-      if (lowStockOnly && Number(p.quantity) > Number(p.lowStockThreshold || 5)) {
+      if (!hideLowStockAlerts && lowStockOnly && Number(p.quantity) > Number(p.lowStockThreshold || 5)) {
         return false;
       }
       if (expiringOnly) {
@@ -447,13 +449,13 @@ export default function Products() {
           </div>
         </div>
 
-        <div className={`stat-card ${inventoryStats.lowCount > 0 ? 'stat-danger' : ''}`}>
-          <div className={`stat-icon ${inventoryStats.lowCount > 0 ? 'stat-icon-danger' : 'stat-icon-primary'}`}>
+        <div className={`stat-card ${(hideLowStockAlerts ? inventoryStats.outCount : inventoryStats.lowCount) > 0 ? 'stat-danger' : ''}`}>
+          <div className={`stat-icon ${(hideLowStockAlerts ? inventoryStats.outCount : inventoryStats.lowCount) > 0 ? 'stat-icon-danger' : 'stat-icon-primary'}`}>
             <AlertTriangle size={18} />
           </div>
           <div>
-            <div className="stat-label">Low / Out of Stock Items</div>
-            <div className="stat-value">{inventoryStats.lowCount}</div>
+            <div className="stat-label">{hideLowStockAlerts ? 'Out of Stock Items' : 'Low / Out of Stock Items'}</div>
+            <div className="stat-value">{hideLowStockAlerts ? inventoryStats.outCount : inventoryStats.lowCount}</div>
           </div>
         </div>
       </div>
@@ -558,14 +560,16 @@ export default function Products() {
                 ))}
               </select>
 
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={lowStockOnly}
-                  onChange={(e) => setLowStockOnly(e.target.checked)}
-                />
-                Show Low Stock Only
-              </label>
+              {!hideLowStockAlerts && (
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={lowStockOnly}
+                    onChange={(e) => setLowStockOnly(e.target.checked)}
+                  />
+                  Show Low Stock Only
+                </label>
+              )}
 
               <label className="checkbox-label">
                 <input
@@ -690,15 +694,17 @@ export default function Products() {
                   />
                 </div>
 
-                <div className="form-group">
-                  <label className="form-label">Low Stock Alert Level</label>
-                  <input
-                    type="number"
-                    placeholder="5"
-                    value={form.lowStockThreshold}
-                    onChange={(e) => setForm({ ...form, lowStockThreshold: e.target.value })}
-                  />
-                </div>
+                {!hideLowStockAlerts && (
+                  <div className="form-group">
+                    <label className="form-label">Low Stock Alert Level</label>
+                    <input
+                      type="number"
+                      placeholder="5"
+                      value={form.lowStockThreshold}
+                      onChange={(e) => setForm({ ...form, lowStockThreshold: e.target.value })}
+                    />
+                  </div>
+                )}
 
                 <div className="form-group">
                   <label className="form-label">Batch / Lot Number (Optional)</label>
@@ -817,14 +823,14 @@ export default function Products() {
                     <th>Category</th>
                     <th className="text-right">Unit Price</th>
                     <th className="text-center">Stock Level</th>
-                    <th className="text-center">Alert Limit</th>
+                    {!hideLowStockAlerts && <th className="text-center">Alert Limit</th>}
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredProducts.map((p) => {
                     const isOut = p.quantity <= 0;
-                    const isLow = p.quantity <= (p.lowStockThreshold || 5);
+                    const isLow = !hideLowStockAlerts && p.quantity <= (p.lowStockThreshold || 5);
                     return (
                       <tr key={p.id}>
                         <td>
@@ -881,7 +887,9 @@ export default function Products() {
                             </span>
                           )}
                         </td>
-                        <td className="text-center muted">{p.lowStockThreshold || 5} {p.unit || 'pcs'}</td>
+                        {!hideLowStockAlerts && (
+                          <td className="text-center muted">{p.lowStockThreshold || 5} {p.unit || 'pcs'}</td>
+                        )}
                         <td className="actions-cell">
                           <button
                             type="button"

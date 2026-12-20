@@ -13,6 +13,14 @@ function isElectronicsBusiness(business) {
   );
 }
 
+function isLowStockAlertsDisabled(business) {
+  if (!business) return false;
+  return (
+    business.disableLowStockAlerts === true ||
+    String(business.email || '').trim().toLowerCase() === 'rameshsatra18@gmail.com'
+  );
+}
+
 // GET /api/business/profile - get current business details & settings
 router.get('/profile', (req, res) => {
   const businessId = req.user.businessId;
@@ -38,6 +46,7 @@ router.get('/profile', (req, res) => {
     invoicePrefix: safeData.invoicePrefix || 'INV',
     invoiceNotes: safeData.invoiceNotes || 'Thank you for your business! Items once sold can be exchanged within 7 days.',
     electronicsSerialMode: isElectronicsBusiness(business),
+    disableLowStockAlerts: isLowStockAlertsDisabled(business),
     // Hide third-party SMS credentials from non-owner staff
     smsConfig: isOwner
       ? safeData.smsConfig || {

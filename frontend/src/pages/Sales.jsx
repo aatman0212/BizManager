@@ -873,7 +873,7 @@ export default function Sales() {
                 </div>
               ) : (
                 filteredProducts.map((p) => {
-                  const isLow = p.quantity <= (p.lowStockThreshold || 5);
+                  const isLow = !businessProfile.disableLowStockAlerts && p.quantity <= (p.lowStockThreshold || 5);
                   const isOut = p.quantity <= 0;
                   return (
                     <div
