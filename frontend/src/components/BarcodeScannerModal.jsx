@@ -181,15 +181,25 @@ function BarcodeScannerInner({
 
     let inst = scannerRef.current;
     if (!inst) {
-      inst = new Html5Qrcode(readerId);
+      inst = new Html5Qrcode(readerId, {
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true }
+      });
       scannerRef.current = inst;
     }
+
+    const scanConfig = {
+      fps: 12,
+      qrbox: (viewW, viewH) => ({
+        width: Math.max(220, Math.min(320, Math.floor(viewW * 0.85))),
+        height: Math.max(120, Math.min(180, Math.floor(viewH * 0.5)))
+      })
+    };
 
     setCameraError('');
     try {
       await inst.start(
         { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 250, height: 170 } },
+        scanConfig,
         (decodedText) => {
           if (!unmountedRef.current) {
             handleDecoded(decodedText);
@@ -216,7 +226,7 @@ function BarcodeScannerInner({
         if (cams && cams.length > 0) {
           await inst.start(
             cams[0].id,
-            { fps: 10, qrbox: { width: 250, height: 170 } },
+            scanConfig,
             (decodedText) => {
               if (!unmountedRef.current) {
                 handleDecoded(decodedText);
