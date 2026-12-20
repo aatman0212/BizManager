@@ -1,6 +1,62 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { X, Camera, Upload, ScanLine, AlertCircle, CheckCircle, RefreshCw } from 'lucide-react';
+import { X, Camera, Upload, ScanLine, AlertCircle, CheckCircle, RefreshCw, Zap, ZoomIn } from 'lucide-react';
+
+const PREFERRED_FORMATS = [
+  'code_128',
+  'code_39',
+  'ean_13',
+  'ean_8',
+  'upc_a',
+  'upc_e',
+  'itf',
+  'qr_code',
+  'data_matrix'
+];
+
+function pickBestDetectedCode(detections, preferImei) {
+  if (!Array.isArray(detections) || detections.length === 0) return '';
+  const values = detections
+    .map((d) => String(d?.rawValue || '').trim())
+    .filter(Boolean);
+  if (values.length === 0) return '';
+  if (preferImei) {
+    const imei = values.find((v) => /^\d{15}$/.test(v));
+    if (imei) return imei;
+  }
+  return values[0];
+}
+
+function getActiveVideoElement(elementId) {
+  const container = document.getElementById(elementId);
+  return container ? container.querySelector('video') : null;
+}
+
+function getActiveVideoTrack(elementId) {
+  const video = getActiveVideoElement(elementId);
+  const stream = video?.srcObject;
+  if (stream && typeof stream.getVideoTracks === 'function') {
+    return stream.getVideoTracks()[0] || null;
+  }
+  return null;
+}
+
+async function createNativeBarcodeDetector() {
+  if (typeof window === 'undefined' || typeof window.BarcodeDetector !== 'function') {
+    return null;
+  }
+  try {
+    const supported = typeof window.BarcodeDetector.getSupportedFormats === 'function'
+      ? await window.BarcodeDetector.getSupportedFormats()
+      : PREFERRED_FORMATS;
+    const formats = PREFERRED_FORMATS.filter((f) => supported.includes(f));
+    return formats.length > 0
+      ? new window.BarcodeDetector({ formats })
+      : new window.BarcodeDetector();
+  } catch {
+    return null;
+  }
+}
 
 function playScanBeep() {
   try {
@@ -53,8 +109,10 @@ function BarcodeScannerInner({
   onScan,
   title = 'Scan Product Barcode / QR',
   closeOnScan = false,
-  allowContinuousToggle = false
+  allowContinuousToggle = false,
+  preferImei
 }) {
+  const shouldPreferImei = preferImei ?? /imei|serial/i.test(title);
   const readerId = `bizmanager-barcode-reader-${useId().replace(/:/g, '')}`;
   const scannerRef = useRef(null);
   const stopPromiseRef = useRef(null);
@@ -63,11 +121,16 @@ function BarcodeScannerInner({
   const startSeqRef = useRef(0);
   const lastScanRef = useRef({ code: '', time: 0 });
   const fileInputRef = useRef(null);
+  const photoCaptureRef = useRef(null);
+  const nativeTimerRef = useRef(null);
+  const nativeBusyRef = useRef(false);
+  const zoomCapsRef = useRef(null);
 
   // Keep latest callbacks in refs so long-lived scanner callbacks never read stale state
   const onScanRef = useRef(onScan);
   const onCloseRef = useRef(onClose);
   const closeOnScanRef = useRef(closeOnScan);
+  const preferImeiRef = useRef(shouldPreferImei);
 
   const [keepOpen, setKeepOpen] = useState(false);
   const keepOpenRef = useRef(keepOpen);
@@ -85,6 +148,10 @@ function BarcodeScannerInner({
   }, [closeOnScan]);
 
   useEffect(() => {
+    preferImeiRef.current = shouldPreferImei;
+  }, [shouldPreferImei]);
+
+  useEffect(() => {
     keepOpenRef.current = keepOpen;
   }, [keepOpen]);
 
@@ -93,9 +160,22 @@ function BarcodeScannerInner({
   const [lastScanned, setLastScanned] = useState('');
   const [manualCode, setManualCode] = useState('');
   const [isClosing, setIsClosing] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [zoomSupported, setZoomSupported] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState(1);
+
+  const clearNativeDetectorLoop = useCallback(() => {
+    if (nativeTimerRef.current) {
+      clearInterval(nativeTimerRef.current);
+      nativeTimerRef.current = null;
+    }
+    nativeBusyRef.current = false;
+  }, []);
 
   const stopScanner = useCallback(async () => {
     startSeqRef.current += 1;
+    clearNativeDetectorLoop();
     if (stopPromiseRef.current) {
       return stopPromiseRef.current;
     }
@@ -103,6 +183,10 @@ function BarcodeScannerInner({
     const runStop = (async () => {
       if (!unmountedRef.current) {
         setCameraActive(false);
+        setTorchOn(false);
+        setTorchSupported(false);
+        setZoomSupported(false);
+        setZoomLevel(1);
       }
       const inst = scannerRef.current;
       if (inst) {
@@ -130,7 +214,7 @@ function BarcodeScannerInner({
     } finally {
       stopPromiseRef.current = null;
     }
-  }, [readerId]);
+  }, [clearNativeDetectorLoop, readerId]);
 
   const handleClose = useCallback(async () => {
     if (isClosingRef.current) return;
@@ -171,6 +255,100 @@ function BarcodeScannerInner({
     [stopScanner]
   );
 
+  const enhanceCameraTrackAndDetector = useCallback(async (activeSeq) => {
+    const track = getActiveVideoTrack(readerId);
+    if (track && typeof track.getCapabilities === 'function') {
+      try {
+        const caps = track.getCapabilities();
+        const advanced = [];
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+          advanced.push({ focusMode: 'continuous' });
+        }
+
+        const constraints = {};
+        if (caps.width?.max >= 1280) {
+          constraints.width = { ideal: Math.min(1920, caps.width.max) };
+        }
+        if (caps.height?.max >= 720) {
+          constraints.height = { ideal: Math.min(1080, caps.height.max) };
+        }
+
+        if (caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
+          zoomCapsRef.current = caps.zoom;
+          if (!unmountedRef.current) setZoomSupported(true);
+          const defaultZoom = preferImeiRef.current
+            ? Math.min(caps.zoom.max, Math.max(caps.zoom.min || 1, 1.8))
+            : Math.max(caps.zoom.min || 1, 1);
+          if (defaultZoom > 1) {
+            advanced.push({ zoom: defaultZoom });
+            if (!unmountedRef.current) setZoomLevel(defaultZoom);
+          }
+        }
+
+        if (caps.torch && !unmountedRef.current) {
+          setTorchSupported(true);
+        }
+
+        if (advanced.length > 0) {
+          constraints.advanced = advanced;
+        }
+        if (Object.keys(constraints).length > 0) {
+          await track.applyConstraints(constraints).catch(() => {});
+        }
+      } catch {
+        // Device does not expose camera capabilities/constraints
+      }
+    }
+
+    // Fast parallel pass using browser native BarcodeDetector on the full HD video stream
+    const detector = await createNativeBarcodeDetector();
+    if (!detector || unmountedRef.current || startSeqRef.current !== activeSeq) return;
+
+    clearNativeDetectorLoop();
+    nativeTimerRef.current = setInterval(async () => {
+      if (unmountedRef.current || startSeqRef.current !== activeSeq || nativeBusyRef.current) return;
+      const video = getActiveVideoElement(readerId);
+      if (!video || video.readyState < 2 || !video.videoWidth) return;
+      nativeBusyRef.current = true;
+      try {
+        const hits = await detector.detect(video);
+        const best = pickBestDetectedCode(hits, preferImeiRef.current);
+        if (best && !unmountedRef.current && startSeqRef.current === activeSeq) {
+          handleDecoded(best);
+        }
+      } catch {
+        // Ignore single-frame detection errors
+      } finally {
+        nativeBusyRef.current = false;
+      }
+    }, 180);
+  }, [clearNativeDetectorLoop, handleDecoded, readerId]);
+
+  const toggleTorch = async () => {
+    const track = getActiveVideoTrack(readerId);
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] });
+      setTorchOn(next);
+    } catch {
+      // Ignore if torch control fails mid-stream
+    }
+  };
+
+  const toggleZoom = async () => {
+    const track = getActiveVideoTrack(readerId);
+    const zCaps = zoomCapsRef.current;
+    if (!track || !zCaps) return;
+    const nextZoom = zoomLevel > 1.3 ? 1 : Math.min(zCaps.max, Math.max(zCaps.min || 1, 2));
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: nextZoom }] });
+      setZoomLevel(nextZoom);
+    } catch {
+      // Ignore if zoom fails mid-stream
+    }
+  };
+
   const startCamera = useCallback(async () => {
     const seq = ++startSeqRef.current;
     await stopScanner();
@@ -190,8 +368,8 @@ function BarcodeScannerInner({
     const scanConfig = {
       fps: 12,
       qrbox: (viewW, viewH) => ({
-        width: Math.max(220, Math.min(320, Math.floor(viewW * 0.85))),
-        height: Math.max(120, Math.min(180, Math.floor(viewH * 0.5)))
+        width: Math.max(220, Math.min(340, Math.floor(viewW * 0.9))),
+        height: Math.max(110, Math.min(180, Math.floor(viewH * 0.45)))
       })
     };
 
@@ -212,6 +390,7 @@ function BarcodeScannerInner({
         return;
       }
       setCameraActive(true);
+      enhanceCameraTrackAndDetector(activeSeq);
     } catch (firstErr) {
       if (unmountedRef.current || startSeqRef.current !== activeSeq) {
         await stopScanner();
@@ -224,8 +403,9 @@ function BarcodeScannerInner({
           return;
         }
         if (cams && cams.length > 0) {
+          const backCam = cams.find((c) => /back|rear|environment/i.test(c.label || '')) || cams[0];
           await inst.start(
-            cams[0].id,
+            backCam.id,
             scanConfig,
             (decodedText) => {
               if (!unmountedRef.current) {
@@ -239,6 +419,7 @@ function BarcodeScannerInner({
             return;
           }
           setCameraActive(true);
+          enhanceCameraTrackAndDetector(activeSeq);
         } else {
           setCameraError('No webcam detected. You can upload a barcode/QR image or enter a SKU below.');
         }
@@ -252,7 +433,7 @@ function BarcodeScannerInner({
         }
       }
     }
-  }, [handleDecoded, readerId, stopScanner]);
+  }, [enhanceCameraTrackAndDetector, handleDecoded, readerId, stopScanner]);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -292,11 +473,31 @@ function BarcodeScannerInner({
     try {
       await stopScanner();
       if (unmountedRef.current) return;
-      const decoded = await scannerRef.current.scanFile(file, true);
+
+      // Try native BarcodeDetector first on high-res image (much sharper for tiny Redmi/1D IMEI stickers)
+      let decoded = '';
+      const detector = await createNativeBarcodeDetector();
+      if (detector && typeof createImageBitmap === 'function') {
+        try {
+          const bitmap = await createImageBitmap(file);
+          try {
+            const hits = await detector.detect(bitmap);
+            decoded = pickBestDetectedCode(hits, preferImeiRef.current);
+          } finally {
+            bitmap.close?.();
+          }
+        } catch {
+          // Fall back to Html5Qrcode scanFile
+        }
+      }
+
+      if (!decoded) {
+        decoded = await scannerRef.current.scanFile(file, true);
+      }
       await handleDecoded(decoded);
     } catch {
       if (!unmountedRef.current) {
-        setCameraError('Could not detect a readable barcode or QR code in that image.');
+        setCameraError('Could not detect a readable barcode or QR code in that photo. Move slightly back or turn on Flash.');
       }
     } finally {
       e.target.value = '';
@@ -337,8 +538,34 @@ function BarcodeScannerInner({
           />
 
           {cameraActive && (
-            <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: '0.82rem' }}>
-              <Camera size={15} /> Point camera at a product barcode (EAN/Code128) or SKU QR sticker.
+            <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: '0.82rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Camera size={15} /> Hold phone ~15cm back so the IMEI barcode stays sharp.
+              </span>
+              {(torchSupported || zoomSupported) && (
+                <div style={{ display: 'inline-flex', gap: '6px' }}>
+                  {zoomSupported && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${zoomLevel > 1.3 ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={toggleZoom}
+                      style={{ padding: '3px 8px', fontSize: '0.75rem' }}
+                    >
+                      <ZoomIn size={13} /> {zoomLevel > 1.3 ? `${zoomLevel.toFixed(1)}x` : '1x'}
+                    </button>
+                  )}
+                  {torchSupported && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${torchOn ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={toggleTorch}
+                      style={{ padding: '3px 8px', fontSize: '0.75rem' }}
+                    >
+                      <Zap size={13} /> {torchOn ? 'Flash On' : 'Flash'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -379,6 +606,23 @@ function BarcodeScannerInner({
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             <input
+              ref={photoCaptureRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleImageUpload}
+              style={{ display: 'none' }}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => photoCaptureRef.current?.click()}
+              title="Use your phone's 12MP camera for tiny IMEI stickers"
+            >
+              <Camera size={15} /> Snap HD Photo
+            </button>
+
+            <input
               ref={fileInputRef}
               type="file"
               accept="image/*"
@@ -390,7 +634,7 @@ function BarcodeScannerInner({
               className="btn btn-outline"
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={15} /> Scan from Image File
+              <Upload size={15} /> Image File
             </button>
 
             {!cameraActive && !isClosing && (
