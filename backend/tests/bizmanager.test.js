@@ -713,6 +713,15 @@ test('security headers, CORS restrictions, and route input validation', async ()
     );
     assert.equal(replayVerify.status, 200);
     assert.equal(replayVerify.data.duplicate, true);
+
+    const tidbCfg = db.parseMysqlConfig({
+      MYSQL_URL: 'mysql://user1:pass1@gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/sys?ssl={"rejectUnauthorized":true}'
+    });
+    assert.equal(tidbCfg.host, 'gateway01.ap-southeast-1.prod.aws.tidbcloud.com');
+    assert.equal(tidbCfg.port, 4000);
+    assert.equal(tidbCfg.database, 'bizmanager');
+    assert.equal(tidbCfg.ssl?.rejectUnauthorized, true);
+    assert.equal(db.parseMysqlConfig({}), null);
   } finally {
     if (prevRzpId === undefined) delete process.env.RAZORPAY_KEY_ID;
     else process.env.RAZORPAY_KEY_ID = prevRzpId;

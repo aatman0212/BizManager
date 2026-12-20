@@ -3,6 +3,7 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
+const db = require('./db');
 const { getJwtSecret, getWebhookSecret } = require('./config/secrets');
 
 // Fail closed at startup if JWT or webhook secrets are missing/weak
@@ -105,7 +106,11 @@ app.use('/api/reports', authMiddleware, requireRole('OWNER', 'MANAGER'), reportR
 app.use('/api/copilot', authMiddleware, requireRole('OWNER', 'MANAGER'), copilotRoutes);
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', message: 'BizManager API is running.' });
+  res.json({
+    status: 'ok',
+    message: 'BizManager API is running.',
+    storage: db.isCloudEnabled?.() ? 'cloud-mysql' : 'local-json'
+  });
 });
 
 // Serve frontend static build in single-folder fullstack deployment
@@ -131,13 +136,42 @@ app.use((err, _req, res, _next) => {
   return res.status(500).json({ message: 'An unexpected internal error occurred.' });
 });
 
-if (require.main === module) {
-  app.listen(PORT, () => {
+async function startServer() {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await db.initCloudStore();
+      break;
+    } catch (err) {
+      console.error(`[CLOUD DB] Startup attempt ${attempt} failed:`, err.message);
+      if (attempt === 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+  }
+
+  const server = app.listen(PORT, () => {
     console.log(`\n======================================================`);
     console.log(`🚀 BizManager Full-Stack Application is Live!`);
     console.log(`👉 Access URL: http://localhost:${PORT}`);
     console.log(`======================================================\n`);
   });
+
+  const gracefulShutdown = async (signal) => {
+    console.log(`[SERVER] Received ${signal}, flushing store before exit...`);
+    try {
+      await db.flushCloudStore();
+    } finally {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 3000).unref();
+    }
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+}
+
+if (require.main === module) {
+  startServer();
 }
 
 module.exports = app;
