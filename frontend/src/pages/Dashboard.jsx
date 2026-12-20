@@ -490,7 +490,7 @@ export default function Dashboard() {
                     <td className="actions-cell">
                       <button
                         type="button"
-                        className="btn btn-small"
+                        className="btn btn-small btn-outline"
                         onClick={() => setSelectedInvoice(inv)}
                         title="View Details"
                       >

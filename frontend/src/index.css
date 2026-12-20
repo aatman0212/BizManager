@@ -36,7 +36,7 @@ html, body {
   margin: 0;
   padding: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
@@ -633,9 +633,9 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
   flex: 1;
   padding: 20px 24px;
   min-width: 0;
-  width: 100%;
+  max-width: 100%;
   box-sizing: border-box;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 /* ========================================================
@@ -645,6 +645,10 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .page-header {
@@ -1543,7 +1547,7 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .pos-layout {
     grid-template-columns: 1fr;
   }
@@ -1583,7 +1587,7 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
   gap: 6px;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .mobile-cart-floating-bar {
     display: flex;
     left: 20px;
@@ -2110,6 +2114,9 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
   border-radius: var(--radius);
   padding: 24px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .settings-subtext {
@@ -2135,13 +2142,21 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
 /* ========================================================
    CHARTS & DASHBOARD
    ======================================================== */
-.charts-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.charts-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
 .chart-card {
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 20px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .chart-header {
@@ -2152,12 +2167,12 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
 }
 
 .bar-chart { display: flex; flex-direction: column; gap: 12px; }
-.bar-row { display: grid; grid-template-columns: 110px 1fr 90px; align-items: center; gap: 10px; }
+.bar-row { display: grid; grid-template-columns: 80px minmax(0, 1fr) 86px; align-items: center; gap: 10px; }
 .bar-label { font-size: 0.8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-track { background: #f1f2f4; border-radius: 4px; height: 10px; overflow: hidden; }
 .bar-fill { background: var(--primary); height: 100%; border-radius: 4px; }
 .bar-fill-alt { background: var(--accent); }
-.bar-value { font-size: 0.8rem; text-align: right; color: var(--muted); font-weight: 600; }
+.bar-value { font-size: 0.8rem; text-align: right; color: var(--muted); font-weight: 600; white-space: nowrap; }
 
 .dashboard-section-card {
   background: var(--card-bg);
@@ -2165,6 +2180,9 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
   border-radius: var(--radius);
   padding: 20px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .dashboard-section-header {
@@ -2530,7 +2548,7 @@ h1, h2, h3, h4 { font-weight: 700; letter-spacing: -0.015em; color: var(--text);
 /* ========================================================
    COMPREHENSIVE MOBILE & TABLET RESPONSIVENESS
    ======================================================== */
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .app-shell {
     flex-direction: column;
   }
