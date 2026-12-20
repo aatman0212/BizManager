@@ -292,9 +292,13 @@ router.post('/:id/serials', requireRole('OWNER', 'MANAGER'), (req, res) => {
     return res.status(400).json({ message: `All scanned IMEI/serial numbers are already in stock for "${product.name}".` });
   }
 
+  const mode = req.body?.mode === 'attach' ? 'attach' : 'restock';
   const previousQuantity = Number(product.quantity || 0);
-  const newQuantity = previousQuantity + added.length;
   const updatedSerials = [...existingSerials, ...added];
+  const newQuantity = mode === 'attach'
+    ? Math.max(previousQuantity, updatedSerials.length)
+    : previousQuantity + added.length;
+  const addedQty = newQuantity - previousQuantity;
 
   db.get('products')
     .find({ id: req.params.id, businessId })
@@ -309,11 +313,13 @@ router.post('/:id/serials', requireRole('OWNER', 'MANAGER'), (req, res) => {
     businessId,
     productId: product.id,
     productName: product.name,
-    type: 'RESTOCK',
-    quantity: added.length,
+    type: mode === 'attach' && addedQty === 0 ? 'SERIAL_ATTACH' : 'RESTOCK',
+    quantity: addedQty,
     previousQuantity,
     newQuantity,
-    reason: `Added ${added.length} IMEI/Serial(s): ${added.slice(0, 3).join(', ')}${added.length > 3 ? '...' : ''}`,
+    reason: mode === 'attach'
+      ? `Linked ${added.length} IMEI/Serial(s) to stock: ${added.slice(0, 3).join(', ')}${added.length > 3 ? '...' : ''}`
+      : `Added ${added.length} IMEI/Serial(s): ${added.slice(0, 3).join(', ')}${added.length > 3 ? '...' : ''}`,
     createdBy: actorFromReq(req),
     date: new Date().toISOString()
   };

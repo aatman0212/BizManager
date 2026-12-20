@@ -73,6 +73,7 @@ export default function Products() {
     productId: '',
     serialInput: '',
     serials: [],
+    mode: 'attach',
     saving: false
   });
   const [labelModal, setLabelModal] = useState(null); // { product, qrUrl }
@@ -337,13 +338,24 @@ export default function Products() {
     }
   };
 
+  const getDefaultIntakeMode = (prod) => {
+    if (!prod) return 'restock';
+    const qty = Number(prod.quantity || 0);
+    const serialCount = Array.isArray(prod.serialNumbers) ? prod.serialNumbers.length : 0;
+    return qty > serialCount ? 'attach' : 'restock';
+  };
+
   const handleOpenIntakeModal = () => {
     setError('');
+    const pendingProd = products.find(
+      (p) => Number(p.quantity || 0) > (Array.isArray(p.serialNumbers) ? p.serialNumbers.length : 0)
+    ) || products[0];
     setIntakeModal({
       isOpen: true,
-      productId: products[0]?.id || '',
+      productId: pendingProd?.id || '',
       serialInput: '',
       serials: [],
+      mode: getDefaultIntakeMode(pendingProd),
       saving: false
     });
   };
@@ -358,12 +370,14 @@ export default function Products() {
     setError('');
     try {
       const res = await api.post(`/products/${intakeModal.productId}/serials`, {
-        serials: intakeModal.serials
+        serials: intakeModal.serials,
+        mode: intakeModal.mode
       });
       const addedCount = res.data?.added?.length || intakeModal.serials.length;
       const prodName = res.data?.product?.name || 'Product';
-      setIntakeModal({ isOpen: false, productId: '', serialInput: '', serials: [], saving: false });
-      setSuccessMsg(`Added ${addedCount} IMEI/Serial unit(s) to "${prodName}".`);
+      const actionVerb = intakeModal.mode === 'attach' ? 'Linked' : 'Added';
+      setIntakeModal({ isOpen: false, productId: '', serialInput: '', serials: [], mode: 'attach', saving: false });
+      setSuccessMsg(`${actionVerb} ${addedCount} IMEI/Serial unit(s) for "${prodName}".`);
       loadProductsAndLogs();
       setTimeout(() => setSuccessMsg(''), 4000);
     } catch (err) {
@@ -820,7 +834,12 @@ export default function Products() {
                           )}
                           {isElectronics && Array.isArray(p.serialNumbers) && p.serialNumbers.length > 0 && (
                             <div className="customer-tag-note" title={p.serialNumbers.join(', ')}>
-                              {p.serialNumbers.length} IMEI/SN tracked ({p.serialNumbers.slice(0, 2).join(', ')}{p.serialNumbers.length > 2 ? '...' : ''})
+                              {p.serialNumbers.length}/{p.quantity || p.serialNumbers.length} IMEI/SN linked ({p.serialNumbers.slice(0, 2).join(', ')}{p.serialNumbers.length > 2 ? '...' : ''})
+                            </div>
+                          )}
+                          {isElectronics && Number(p.quantity || 0) > (Array.isArray(p.serialNumbers) ? p.serialNumbers.length : 0) && (
+                            <div className="customer-tag-note" style={{ color: '#b45309' }}>
+                              {Number(p.quantity) - (Array.isArray(p.serialNumbers) ? p.serialNumbers.length : 0)} IMEI/SN pending scan
                             </div>
                           )}
                           {(p.batchNo || p.expiryDate) && (
@@ -956,6 +975,9 @@ export default function Products() {
                     )}
                     {log.type === 'RETURN' && (
                       <span className="badge badge-info">SALES RETURN</span>
+                    )}
+                    {log.type === 'SERIAL_ATTACH' && (
+                      <span className="badge badge-primary">IMEI LINKED</span>
                     )}
                   </td>
                   <td className={`text-center font-bold ${log.quantity < 0 ? 'text-danger' : 'text-success'}`}>
@@ -1101,17 +1123,63 @@ export default function Products() {
                   <label className="form-label">Select Existing Product *</label>
                   <select
                     value={intakeModal.productId}
-                    onChange={(e) => setIntakeModal((prev) => ({ ...prev, productId: e.target.value }))}
+                    onChange={(e) => {
+                      const selectedId = e.target.value;
+                      const prod = products.find((p) => p.id === selectedId);
+                      setIntakeModal((prev) => ({
+                        ...prev,
+                        productId: selectedId,
+                        mode: getDefaultIntakeMode(prod)
+                      }));
+                    }}
                     required
                   >
                     <option value="">-- Choose Product --</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}{p.variant || p.color ? ` (${[p.variant, p.color].filter(Boolean).join(', ')})` : ''} — Stock: {p.quantity}
-                      </option>
-                    ))}
+                    {products.map((p) => {
+                      const linked = Array.isArray(p.serialNumbers) ? p.serialNumbers.length : 0;
+                      const pending = Math.max(0, Number(p.quantity || 0) - linked);
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.name}{p.variant || p.color ? ` (${[p.variant, p.color].filter(Boolean).join(', ')})` : ''} — Stock: {p.quantity}{pending > 0 ? ` (${pending} IMEI pending)` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
+
+                {(() => {
+                  const selectedProd = products.find((p) => p.id === intakeModal.productId);
+                  if (!selectedProd) return null;
+                  const linked = Array.isArray(selectedProd.serialNumbers) ? selectedProd.serialNumbers.length : 0;
+                  const totalStock = Number(selectedProd.quantity || 0);
+                  const pending = Math.max(0, totalStock - linked);
+                  return (
+                    <div className="form-group">
+                      <div className="small-text muted mb-2">
+                        Current Stock: <strong>{totalStock}</strong> pcs &bull; Linked IMEIs: <strong>{linked}</strong>
+                        {pending > 0 && (
+                          <> &bull; <strong style={{ color: '#b45309' }}>{pending} IMEI pending scan</strong></>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${intakeModal.mode === 'attach' ? 'btn-primary' : 'btn-outline'}`}
+                          onClick={() => setIntakeModal((prev) => ({ ...prev, mode: 'attach' }))}
+                        >
+                          Link IMEIs to Existing Stock (keep Qty)
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${intakeModal.mode === 'restock' ? 'btn-primary' : 'btn-outline'}`}
+                          onClick={() => setIntakeModal((prev) => ({ ...prev, mode: 'restock' }))}
+                        >
+                          New Stock Arrival (+1 Qty per IMEI)
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="form-group">
                   <label className="form-label">Scan or Enter IMEI / Serial Numbers</label>
