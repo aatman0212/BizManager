@@ -198,7 +198,8 @@ function applyVerifiedPaymentToInvoice({
 }
 
 function getBaseOrigin(req) {
-  if (process.env.PUBLIC_APP_URL) return process.env.PUBLIC_APP_URL.replace(/\/$/, '');
+  const configured = process.env.PUBLIC_APP_URL || process.env.RENDER_EXTERNAL_URL;
+  if (configured) return configured.trim().replace(/\/$/, '');
   const origin = req.headers.origin;
   if (origin) return origin.replace(/\/$/, '');
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';

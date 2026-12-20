@@ -61,7 +61,8 @@ const allowedOrigins = Array.from(
       )
         .split(',')
         .map((o) => o.trim()),
-      ...(process.env.PUBLIC_APP_URL ? [process.env.PUBLIC_APP_URL.trim().replace(/\/$/, '')] : [])
+      ...(process.env.PUBLIC_APP_URL ? [process.env.PUBLIC_APP_URL.trim().replace(/\/$/, '')] : []),
+      ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL.trim().replace(/\/$/, '')] : [])
     ].filter(Boolean)
   )
 );

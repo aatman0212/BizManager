@@ -14,6 +14,11 @@ process.env.JWT_SECRET = 'test_suite_jwt_secret_key_for_bizmanager_ci_32chars_mi
 process.env.PAYMENT_WEBHOOK_SECRET = 'test_suite_webhook_secret_key_for_bizmanager_ci_32chars';
 
 const app = require('../server');
+// Keep test suite isolated from developer .env Razorpay/demo overrides
+delete process.env.RAZORPAY_KEY_ID;
+delete process.env.RAZORPAY_KEY_SECRET;
+delete process.env.RAZORPAY_WEBHOOK_SECRET;
+delete process.env.ENABLE_DEMO_CHECKOUT;
 const db = require('../db');
 const { validateSecret } = require('../config/secrets');
 
