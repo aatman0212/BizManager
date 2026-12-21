@@ -265,13 +265,14 @@ export async function createInvoiceDoc(invoice, business = {}) {
   let pY = finalY + 12;
   doc.text(`Payment Mode: ${invoice.paymentMethod || 'Cash'}${invoice.emi?.isEmi ? ` (EMI - ${invoice.emi.financeCompany})` : ''}`, margin + 4, pY);
   pY += 4.5;
-  doc.text(`Invoice Status: ${invoice.balance <= 0 ? 'Fully Paid' : (invoice.amountPaid > 0 ? 'Partially Paid' : 'Unpaid / Due')}`, margin + 4, pY);
+  doc.text(`Invoice Status: ${invoice.balance <= 0 ? (invoice.emi?.isEmi ? 'Down Payment Paid' : 'Fully Paid') : (invoice.amountPaid > 0 ? 'Partially Paid' : 'Unpaid / Due')}`, margin + 4, pY);
   pY += 4.5;
   if (invoice.emi?.isEmi) {
+    const financedAmt = Number(invoice.emi.financedAmount ?? Math.max(0, (invoice.grandTotal || 0) - (invoice.emi.downPayment || 0)));
     const emiPlan = invoice.emi.emiAmount > 0 && invoice.emi.tenureMonths > 0
       ? ` | EMI: Rs. ${Number(invoice.emi.emiAmount).toLocaleString('en-IN')} x ${invoice.emi.tenureMonths}m`
       : '';
-    doc.text(`Down Payment: Rs. ${Number(invoice.emi.downPayment || 0).toLocaleString('en-IN')}${emiPlan}`, margin + 4, pY);
+    doc.text(`DP: Rs. ${Number(invoice.emi.downPayment || 0).toLocaleString('en-IN')} | Financed: Rs. ${financedAmt.toLocaleString('en-IN')}${emiPlan}`, margin + 4, pY);
     pY += 4.5;
   }
   if (invoice.dueDate) {
@@ -512,6 +513,7 @@ export async function printThermalReceipt(invoice, business = {}) {
           ${invoice.emi?.isEmi ? `
             <tr><td>EMI Finance:</td><td class="text-right">${escapeHtml(invoice.emi.financeCompany || '')}</td></tr>
             <tr><td>Down Payment:</td><td class="text-right">${currency}${Number(invoice.emi.downPayment || 0).toFixed(2)}</td></tr>
+            <tr><td>Financed Amount:</td><td class="text-right">${currency}${Number(invoice.emi.financedAmount ?? Math.max(0, (invoice.grandTotal || 0) - (invoice.emi.downPayment || 0))).toFixed(2)}</td></tr>
             ${invoice.emi.emiAmount > 0 && invoice.emi.tenureMonths > 0 ? `<tr><td>EMI Plan:</td><td class="text-right">${currency}${Number(invoice.emi.emiAmount).toFixed(0)} x ${Number(invoice.emi.tenureMonths)}m</td></tr>` : ''}
           ` : ''}
         </table>

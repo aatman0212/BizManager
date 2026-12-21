@@ -288,10 +288,14 @@ router.post('/invoice', (req, res) => {
     if (!Number.isFinite(tenureMonthsVal) || tenureMonthsVal < 0) {
       return res.status(400).json({ message: 'EMI tenure months cannot be negative.' });
     }
+    const cleanDownPayment = Number(Math.min(downPaymentVal, calculatedGrandTotal).toFixed(2));
+    const financedAmount = Number(Math.max(0, calculatedGrandTotal - cleanDownPayment).toFixed(2));
     normalizedEmi = {
       isEmi: true,
       financeCompany,
-      downPayment: Number(Math.min(downPaymentVal, calculatedGrandTotal).toFixed(2)),
+      downPayment: cleanDownPayment,
+      downPaymentPaid: 0,
+      financedAmount,
       emiAmount: Number(emiAmountVal.toFixed(2)),
       tenureMonths: tenureMonthsVal,
       disbursed: false,
@@ -307,11 +311,18 @@ router.post('/invoice', (req, res) => {
   if (!Number.isFinite(reqPaid) || reqPaid < 0) {
     return res.status(400).json({ message: 'Amount paid cannot be negative.' });
   }
-  const paid = Number(Math.min(reqPaid, calculatedGrandTotal).toFixed(2));
-  const balance = Math.max(0, Number((calculatedGrandTotal - paid).toFixed(2)));
+  const paidCap = normalizedEmi ? normalizedEmi.downPayment : calculatedGrandTotal;
+  const paid = Number(Math.min(reqPaid, paidCap).toFixed(2));
+  if (normalizedEmi) {
+    normalizedEmi.downPaymentPaid = paid;
+  }
+  // For EMI bills, customer due is only any unpaid portion of the Down Payment (financed amount comes from the finance company)
+  const balance = normalizedEmi
+    ? Number(Math.max(0, normalizedEmi.downPayment - paid).toFixed(2))
+    : Math.max(0, Number((calculatedGrandTotal - paid).toFixed(2)));
 
   let status = 'UNPAID';
-  if (balance === 0 && calculatedGrandTotal > 0) {
+  if (balance === 0 && (calculatedGrandTotal > 0 || normalizedEmi)) {
     status = 'PAID';
   } else if (paid > 0) {
     status = 'PARTIAL';
@@ -434,16 +445,27 @@ router.put('/invoice/:id/pay', (req, res) => {
     return res.status(400).json({ message: 'This invoice is already fully paid.' });
   }
 
-  const actualPay = Math.min(payAmount, invoice.balance);
-  const newAmountPaid = invoice.amountPaid + actualPay;
-  const newBalance = Math.max(0, invoice.grandTotal - newAmountPaid);
+  const actualPay = Number(Math.min(payAmount, invoice.balance).toFixed(2));
+  const newAmountPaid = Number((Number(invoice.amountPaid || 0) + actualPay).toFixed(2));
+  const newBalance = Number(Math.max(0, Number(invoice.balance || 0) - actualPay).toFixed(2));
   const newStatus = newBalance === 0 ? 'PAID' : 'PARTIAL';
+  const updatedEmi = invoice.emi?.isEmi
+    ? {
+        ...invoice.emi,
+        downPaymentPaid: Number(
+          Math.min(
+            Number(invoice.emi.downPayment || 0),
+            Number(invoice.emi.downPaymentPaid ?? invoice.amountPaid ?? 0) + actualPay
+          ).toFixed(2)
+        )
+      }
+    : invoice.emi;
 
   const paymentRecord = {
     id: uuidv4(),
     amount: actualPay,
     method: method || 'Cash',
-    notes: notes || 'Balance payment',
+    notes: notes || (invoice.emi?.isEmi ? 'Down payment balance' : 'Balance payment'),
     date: new Date().toISOString()
   };
 
@@ -455,6 +477,7 @@ router.put('/invoice/:id/pay', (req, res) => {
       amountPaid: newAmountPaid,
       balance: newBalance,
       status: newStatus,
+      ...(invoice.emi?.isEmi ? { emi: updatedEmi } : {}),
       paymentHistory: updatedHistory
     })
     .write();
@@ -482,16 +505,22 @@ router.put('/invoice/:id/disbursement', requireRole('OWNER', 'MANAGER'), (req, r
     return res.status(400).json({ message: 'Please enter a valid positive disbursement amount.' });
   }
 
-  const currentBalance = Math.max(0, Number(invoice.balance || 0));
-  const appliedPayment = Number(Math.min(disbAmt, currentBalance).toFixed(2));
-  const newAmountPaid = Number((Number(invoice.amountPaid || 0) + appliedPayment).toFixed(2));
+  const financedExpected = Number(
+    (
+      invoice.emi.financedAmount ??
+      Math.max(0, Number(invoice.grandTotal || 0) - Number(invoice.emi.downPayment || 0))
+    ).toFixed(2)
+  );
+  const appliedPayment = Number(Math.min(disbAmt, financedExpected).toFixed(2));
+  const newAmountPaid = Number(
+    Math.min(Number(invoice.grandTotal || 0), Number(invoice.amountPaid || 0) + appliedPayment).toFixed(2)
+  );
   const dealerDeduction = markSettled
-    ? Number(Math.max(0, currentBalance - appliedPayment).toFixed(2))
+    ? Number(Math.max(0, financedExpected - appliedPayment).toFixed(2))
     : 0;
-  const newBalance = markSettled
-    ? 0
-    : Number(Math.max(0, Number(invoice.grandTotal || 0) - newAmountPaid).toFixed(2));
-  const newStatus = newBalance === 0 ? 'PAID' : 'PARTIAL';
+  // Preserve customer Down Payment due (balance only reflects unpaid Down Payment on EMI sales)
+  const remainingCustomerDue = Number(Math.max(0, Number(invoice.balance || 0)).toFixed(2));
+  const newStatus = remainingCustomerDue === 0 ? 'PAID' : (newAmountPaid > 0 ? 'PARTIAL' : 'UNPAID');
 
   const cleanRef = String(reference || '').trim().slice(0, 100);
   const cleanNotes = String(notes || '').trim().slice(0, 200);
@@ -513,6 +542,7 @@ router.put('/invoice/:id/disbursement', requireRole('OWNER', 'MANAGER'), (req, r
 
   const updatedEmi = {
     ...invoice.emi,
+    financedAmount: financedExpected,
     disbursed: true,
     disbursementAmount: Number(disbAmt.toFixed(2)),
     disbursementDate: recordedAt,
@@ -525,7 +555,7 @@ router.put('/invoice/:id/disbursement', requireRole('OWNER', 'MANAGER'), (req, r
     .find({ id: req.params.id, businessId })
     .assign({
       amountPaid: newAmountPaid,
-      balance: newBalance,
+      balance: remainingCustomerDue,
       status: newStatus,
       emi: updatedEmi,
       paymentHistory: [...(invoice.paymentHistory || []), paymentRecord]

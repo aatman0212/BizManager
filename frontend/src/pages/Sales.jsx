@@ -427,13 +427,15 @@ export default function Sales() {
     }
   }, [postDiscountTotal, rateNum, taxMode]);
 
-  // Set full paid by default when grand total updates if user didn't enter custom (or Down Payment in EMI mode)
-  const effectiveAmountPaid = boughtOnEmi
+  // Set full paid by default when grand total updates if user didn't enter custom (or agreed Down Payment in EMI mode)
+  const agreedDownPayment = boughtOnEmi
     ? Math.max(0, Math.min(grandTotal, Number(emiDownPayment) || 0))
-    : amountPaidInput === ''
-    ? grandTotal
-    : Math.max(0, Math.min(grandTotal, Number(amountPaidInput) || 0));
-  const balanceDue = Math.max(0, grandTotal - effectiveAmountPaid);
+    : grandTotal;
+  const financedAmount = boughtOnEmi ? Math.max(0, grandTotal - agreedDownPayment) : 0;
+  const effectiveAmountPaid = amountPaidInput === ''
+    ? agreedDownPayment
+    : Math.max(0, Math.min(agreedDownPayment, Number(amountPaidInput) || 0));
+  const balanceDue = Math.max(0, agreedDownPayment - effectiveAmountPaid);
 
   // Quick Customer Creation
   const handleQuickCustomerSubmit = async (e) => {
@@ -509,7 +511,7 @@ export default function Sales() {
         ? {
             isEmi: true,
             financeCompany: emiFinance,
-            downPayment: Math.max(0, Math.min(grandTotal, Number(emiDownPayment) || 0)),
+            downPayment: agreedDownPayment,
             emiAmount: Math.max(0, Number(emiMonthlyAmount) || 0),
             tenureMonths: Math.max(0, Math.round(Number(emiTenureMonths) || 0))
           }
@@ -619,10 +621,14 @@ export default function Sales() {
   };
 
   const handleOpenDisbursementModal = (inv) => {
+    const expectedFinanced = Math.max(
+      0,
+      Number(inv.emi?.financedAmount ?? (Number(inv.grandTotal || 0) - Number(inv.emi?.downPayment || 0)))
+    );
     setDisbursementModal({
       isOpen: true,
       invoice: inv,
-      amount: String(Math.max(0, Number(inv.balance || 0)) || ''),
+      amount: String(expectedFinanced || ''),
       date: new Date().toISOString().slice(0, 10),
       reference: '',
       notes: '',
@@ -1247,7 +1253,7 @@ export default function Sales() {
                         {Number(emiMonthlyAmount) > 0 && Number(emiTenureMonths) > 0
                           ? `: ${formatCurrency(emiMonthlyAmount, currency)} × ${Math.round(Number(emiTenureMonths))} months`
                           : ''}
-                        {' • '}Pending Finance Disbursement: {formatCurrency(balanceDue, currency)} (add later)
+                        {' • '}Financed ({emiFinance}): {formatCurrency(financedAmount, currency)} (no customer due)
                       </div>
                     </div>
                   )}
@@ -1268,22 +1274,24 @@ export default function Sales() {
                   </select>
                 </div>
 
-                {!boughtOnEmi && (
-                  <div className="form-group">
-                    <label className="form-label">Amount Paid Now ({currency})</label>
-                    <input
-                      type="number"
-                      placeholder={`Full (${currency}${grandTotal.toLocaleString('en-IN')})`}
-                      value={amountPaidInput}
-                      onChange={(e) => setAmountPaidInput(e.target.value)}
-                    />
-                  </div>
-                )}
+                <div className="form-group">
+                  <label className="form-label">{boughtOnEmi ? `Down Payment Paid Now (${currency})` : `Amount Paid Now (${currency})`}</label>
+                  <input
+                    type="number"
+                    placeholder={
+                      boughtOnEmi
+                        ? `Full DP (${currency}${agreedDownPayment.toLocaleString('en-IN')})`
+                        : `Full (${currency}${grandTotal.toLocaleString('en-IN')})`
+                    }
+                    value={amountPaidInput}
+                    onChange={(e) => setAmountPaidInput(e.target.value)}
+                  />
+                </div>
               </div>
 
               {balanceDue > 0 && (
                 <div className="balance-due-pill">
-                  <span>{boughtOnEmi ? 'Pending Finance Disbursement:' : 'Pending Balance:'}</span>
+                  <span>{boughtOnEmi ? 'Down Payment Due (Customer):' : 'Pending Balance:'}</span>
                   <strong>{formatCurrency(balanceDue, currency)}</strong>
                 </div>
               )}
@@ -1665,7 +1673,8 @@ export default function Sales() {
             ? {
                 isEmi: true,
                 financeCompany: emiFinance,
-                downPayment: effectiveAmountPaid,
+                downPayment: agreedDownPayment,
+                financedAmount,
                 emiAmount: Number(emiMonthlyAmount) || 0,
                 tenureMonths: Math.round(Number(emiTenureMonths) || 0)
               }
@@ -1850,7 +1859,7 @@ export default function Sales() {
                     <strong>Invoice #{disbursementModal.invoice.invoiceNumber}</strong> &bull; {disbursementModal.invoice.customerName}
                   </div>
                   <div>
-                    Total: {formatCurrency(disbursementModal.invoice.grandTotal, currency)} &bull; Down Payment: {formatCurrency(disbursementModal.invoice.emi?.downPayment || 0, currency)} &bull; Pending: <strong>{formatCurrency(disbursementModal.invoice.balance, currency)}</strong>
+                    Total: {formatCurrency(disbursementModal.invoice.grandTotal, currency)} &bull; Down Payment: {formatCurrency(disbursementModal.invoice.emi?.downPayment || 0, currency)} &bull; Expected from Finance: <strong>{formatCurrency(disbursementModal.invoice.emi?.financedAmount ?? Math.max(0, (disbursementModal.invoice.grandTotal || 0) - (disbursementModal.invoice.emi?.downPayment || 0)), currency)}</strong>
                   </div>
                   {disbursementModal.invoice.emi?.emiAmount > 0 && disbursementModal.invoice.emi?.tenureMonths > 0 && (
                     <div>

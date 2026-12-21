@@ -180,7 +180,11 @@ export default function InvoiceDetailModal({
   };
 
   const handleOpenDisbForm = () => {
-    setDisbAmount(String(Math.max(0, Number(invoice.balance || 0)) || ''));
+    const expectedFinanced = Math.max(
+      0,
+      Number(invoice.emi?.financedAmount ?? (Number(invoice.grandTotal || 0) - Number(invoice.emi?.downPayment || 0)))
+    );
+    setDisbAmount(String(expectedFinanced || ''));
     setDisbDate(new Date().toISOString().slice(0, 10));
     setDisbRef('');
     setDisbNotes('');
@@ -471,7 +475,7 @@ export default function InvoiceDetailModal({
             <form className="quick-pay-card" onSubmit={handleRecordDisbursement}>
               <h4>Record {invoice.emi.financeCompany} Finance Disbursement</h4>
               <p className="small-text muted mb-2">
-                Grand Total: {formatCurrency(invoice.grandTotal, currency)} &bull; Down Payment: {formatCurrency(invoice.emi.downPayment || 0, currency)} &bull; Pending: {formatCurrency(invoice.balance, currency)}
+                Grand Total: {formatCurrency(invoice.grandTotal, currency)} &bull; Down Payment: {formatCurrency(invoice.emi.downPayment || 0, currency)} &bull; Expected from Finance: {formatCurrency(invoice.emi.financedAmount ?? Math.max(0, (invoice.grandTotal || 0) - (invoice.emi.downPayment || 0)), currency)}
               </p>
               {error && <div className="alert alert-error">{error}</div>}
               <div className="form-row">
@@ -586,7 +590,13 @@ export default function InvoiceDetailModal({
                 {invoice.emi?.isEmi && (
                   <div style={{ marginTop: '6px', padding: '6px 8px', background: '#eff6ff', borderRadius: '6px', border: '1px solid #bfdbfe' }}>
                     <div><strong>EMI Finance:</strong> {invoice.emi.financeCompany}</div>
-                    <div><strong>Down Payment:</strong> {formatCurrency(invoice.emi.downPayment || 0, currency)}</div>
+                    <div>
+                      <strong>Down Payment:</strong> {formatCurrency(invoice.emi.downPayment || 0, currency)}
+                      {invoice.balance > 0 ? ` (Due: ${formatCurrency(invoice.balance, currency)})` : ' (Paid)'}
+                    </div>
+                    <div>
+                      <strong>Financed Amount:</strong> {formatCurrency(invoice.emi.financedAmount ?? Math.max(0, (invoice.grandTotal || 0) - (invoice.emi.downPayment || 0)), currency)}
+                    </div>
                     {(invoice.emi.emiAmount > 0 || invoice.emi.tenureMonths > 0) && (
                       <div>
                         <strong>EMI Plan:</strong> {formatCurrency(invoice.emi.emiAmount || 0, currency)} &times; {invoice.emi.tenureMonths || 0} months
@@ -596,7 +606,7 @@ export default function InvoiceDetailModal({
                       <strong>Disbursement:</strong>{' '}
                       {invoice.emi.disbursed
                         ? `Disbursed ${formatCurrency(invoice.emi.disbursementAmount || 0, currency)} on ${new Date(invoice.emi.disbursementDate).toLocaleDateString('en-IN')}${invoice.emi.disbursementRef ? ` (Ref: ${invoice.emi.disbursementRef})` : ''}${invoice.emi.dealerDeduction > 0 ? ` • Fee/Ded: ${formatCurrency(invoice.emi.dealerDeduction, currency)}` : ''}`
-                        : 'Pending (add after payout)'}
+                        : 'Pending (from Finance)'}
                     </div>
                   </div>
                 )}

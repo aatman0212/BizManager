@@ -857,7 +857,7 @@ test('Electronics account scoping: variant/color, IMEI intake, unlisted IMEI bil
   assert.equal(updatedProd.data.quantity, 1);
   assert.deepEqual(updatedProd.data.serialNumbers, ['352222222222222']);
 
-  // EMI billing with down payment & subsequent finance disbursement
+  // EMI billing with full down payment paid -> NO customer due for financed amount
   const emiBill = await req(
     'POST',
     '/sales/invoice',
@@ -877,9 +877,10 @@ test('Electronics account scoping: variant/color, IMEI intake, unlisted IMEI bil
   );
   assert.equal(emiBill.status, 201);
   assert.equal(emiBill.data.amountPaid, 15000);
-  assert.equal(emiBill.data.balance, 60000);
-  assert.equal(emiBill.data.status, 'PARTIAL');
+  assert.equal(emiBill.data.balance, 0);
+  assert.equal(emiBill.data.status, 'PAID');
   assert.equal(emiBill.data.emi.financeCompany, 'Bajaj');
+  assert.equal(emiBill.data.emi.financedAmount, 60000);
   assert.equal(emiBill.data.emi.disbursed, false);
 
   // Cashier cannot record finance disbursement
@@ -902,6 +903,50 @@ test('Electronics account scoping: variant/color, IMEI intake, unlisted IMEI bil
   assert.equal(ownerDisb.data.emi.disbursed, true);
   assert.equal(ownerDisb.data.emi.disbursementAmount, 59000);
   assert.equal(ownerDisb.data.emi.dealerDeduction, 1000);
+  assert.equal(ownerDisb.data.amountPaid, 74000);
   assert.equal(ownerDisb.data.status, 'PAID');
   assert.equal(ownerDisb.data.balance, 0);
+
+  // Partial down payment on EMI keeps ONLY unpaid down payment as customer due
+  const partialDpBill = await req(
+    'POST',
+    '/sales/invoice',
+    {
+      items: [
+        {
+          productId: null,
+          productName: 'iPhone 16',
+          imei: '358888777766665',
+          unitPrice: 70000,
+          quantity: 1
+        }
+      ],
+      amountPaid: 6000,
+      paymentMethod: 'Cash',
+      emi: {
+        isEmi: true,
+        financeCompany: 'IDFC',
+        downPayment: 10000,
+        emiAmount: 5000,
+        tenureMonths: 12
+      }
+    },
+    elecToken
+  );
+  assert.equal(partialDpBill.status, 201);
+  assert.equal(partialDpBill.data.amountPaid, 6000);
+  assert.equal(partialDpBill.data.balance, 4000);
+  assert.equal(partialDpBill.data.status, 'PARTIAL');
+  assert.equal(partialDpBill.data.emi.financedAmount, 60000);
+
+  const dpCollect = await req(
+    'PUT',
+    `/sales/invoice/${partialDpBill.data.id}/pay`,
+    { amount: 4000, method: 'UPI' },
+    elecToken
+  );
+  assert.equal(dpCollect.status, 200);
+  assert.equal(dpCollect.data.balance, 0);
+  assert.equal(dpCollect.data.status, 'PAID');
+  assert.equal(dpCollect.data.emi.downPaymentPaid, 10000);
 });

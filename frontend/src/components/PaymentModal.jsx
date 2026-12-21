@@ -34,13 +34,19 @@ export default function PaymentModal({
 
   const currency = business.currency || '₹';
   const grandTotal = summary.grandTotal || 0;
+  const collectTarget = emiInfo?.isEmi
+    ? Math.max(0, Math.min(grandTotal, Number(emiInfo.downPayment || 0)))
+    : grandTotal;
+  const financedAmount = emiInfo?.isEmi
+    ? Math.max(0, Number(emiInfo.financedAmount ?? (grandTotal - collectTarget)))
+    : 0;
 
   // Active payment method strictly follows POS selection
   const activeMethod = paymentMethod === 'Credit/Due' ? 'Credit' : (paymentMethod || 'UPI');
   const resolvedInitialPaid =
     activeMethod === 'Credit'
       ? 0
-      : Math.max(0, Math.min(grandTotal, initialAmountPaid !== undefined ? Number(initialAmountPaid) : grandTotal));
+      : Math.max(0, Math.min(collectTarget, initialAmountPaid !== undefined ? Number(initialAmountPaid) : collectTarget));
 
   // Amount Inputs
   const [amountPaid, setAmountPaid] = useState(resolvedInitialPaid);
@@ -69,14 +75,14 @@ export default function PaymentModal({
   const calculatedPaid =
     activeMethod === 'Credit'
       ? 0
-      : Math.max(0, Math.min(grandTotal, Number(amountPaid) || 0));
-  const pendingBalance = Math.max(0, grandTotal - calculatedPaid);
-  const changeToReturn = activeMethod === 'Cash' ? Math.max(0, (Number(cashTendered) || 0) - grandTotal) : 0;
+      : Math.max(0, Math.min(collectTarget, Number(amountPaid) || 0));
+  const pendingBalance = Math.max(0, collectTarget - calculatedPaid);
+  const changeToReturn = activeMethod === 'Cash' ? Math.max(0, (Number(cashTendered) || 0) - collectTarget) : 0;
 
   // Generate UPI QR Code dynamically for the exact amount being paid now (supports partial & full)
   useEffect(() => {
     if (activeMethod === 'UPI') {
-      const qrAmount = calculatedPaid > 0 ? calculatedPaid : grandTotal;
+      const qrAmount = calculatedPaid > 0 ? calculatedPaid : collectTarget;
       const fakeInvForQr = {
         invoiceNumber: 'BILL',
         grandTotal: qrAmount,
@@ -92,11 +98,11 @@ export default function PaymentModal({
         setQrDataUrl('');
       }
     }
-  }, [grandTotal, calculatedPaid, activeMethod, business]);
+  }, [collectTarget, calculatedPaid, activeMethod, business]);
 
   const updateCashTendered = (nextVal) => {
     setCashTendered(nextVal);
-    setAmountPaid(Math.min(grandTotal, Math.max(0, Number(nextVal) || 0)));
+    setAmountPaid(Math.min(collectTarget, Math.max(0, Number(nextVal) || 0)));
   };
 
   const handleCopyUpi = () => {
@@ -218,7 +224,8 @@ export default function PaymentModal({
                   : ''}
               </div>
               <div>
-                Down Payment Now: <strong>{formatCurrency(calculatedPaid, currency)}</strong> &bull; Finance Pending Disbursement: <strong>{formatCurrency(pendingBalance, currency)}</strong>
+                Down Payment: <strong>{formatCurrency(collectTarget, currency)}</strong> &bull; Financed by {emiInfo.financeCompany}: <strong>{formatCurrency(financedAmount, currency)}</strong>
+                {pendingBalance > 0 ? ` • Down Payment Due: ${formatCurrency(pendingBalance, currency)}` : ' • Customer Due: ₹0'}
               </div>
             </div>
           )}
@@ -271,7 +278,7 @@ export default function PaymentModal({
                       type="number"
                       step="any"
                       min="0"
-                      max={grandTotal}
+                      max={collectTarget}
                       className="form-control font-bold"
                       style={{ fontSize: '1.15rem', padding: '8px 12px' }}
                       value={amountPaid}
@@ -346,7 +353,7 @@ export default function PaymentModal({
             <div className="payment-tab-content-card" style={{ background: '#ffffff', border: '1.5px solid #cbd5e1' }}>
               <div className="form-grid">
                 <div className="form-group">
-                  <label className="form-label">Total Bill Amount ({currency})</label>
+                  <label className="form-label">{emiInfo?.isEmi ? `Down Payment Due (${currency})` : `Total Bill Amount (${currency})`}</label>
                   <div style={{
                     background: '#f1f5f9',
                     border: '1.5px solid #cbd5e1',
@@ -356,7 +363,7 @@ export default function PaymentModal({
                     fontWeight: 800,
                     color: '#1e293b'
                   }}>
-                    {formatCurrency(grandTotal, currency)}
+                    {formatCurrency(collectTarget, currency)}
                   </div>
                 </div>
 
@@ -376,8 +383,8 @@ export default function PaymentModal({
               {/* Quick Cash Denomination Buttons */}
               <div className="quick-denominations-row mt-2">
                 <span className="deno-label">Quick Tender:</span>
-                <button type="button" className="btn-deno" onClick={() => updateCashTendered(grandTotal)}>
-                  Exact ({currency}{grandTotal})
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(collectTarget)}>
+                  Exact ({currency}{collectTarget})
                 </button>
                 <button type="button" className="btn-deno" onClick={() => updateCashTendered(Number(cashTendered || 0) + 100)}>
                   +100
@@ -385,10 +392,10 @@ export default function PaymentModal({
                 <button type="button" className="btn-deno" onClick={() => updateCashTendered(Number(cashTendered || 0) + 500)}>
                   +500
                 </button>
-                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Math.ceil(grandTotal / 500) * 500)}>
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Math.ceil(collectTarget / 500) * 500)}>
                   Round 500
                 </button>
-                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Math.ceil(grandTotal / 1000) * 1000)}>
+                <button type="button" className="btn-deno" onClick={() => updateCashTendered(Math.ceil(collectTarget / 1000) * 1000)}>
                   Round 1000
                 </button>
               </div>
@@ -398,13 +405,13 @@ export default function PaymentModal({
                 <div className="alert alert-warning mt-3 m-0">
                   <AlertCircle size={16} />
                   <span>
-                    <strong>Partial Payment:</strong> {formatCurrency(pendingBalance, currency)} will remain as pending balance.
+                    <strong>{emiInfo?.isEmi ? 'Down Payment Due:' : 'Partial Payment:'}</strong> {formatCurrency(pendingBalance, currency)} will remain as customer balance due.
                   </span>
                 </div>
               )}
 
               {/* Change Return Box */}
-              {Number(cashTendered) > grandTotal && (
+              {Number(cashTendered) > collectTarget && (
                 <div className="change-return-box mt-3 animate-fade-in">
                   <div className="change-label">CHANGE TO RETURN CUSTOMER:</div>
                   <div className="change-amount">{formatCurrency(changeToReturn, currency)}</div>
@@ -471,7 +478,7 @@ export default function PaymentModal({
                     type="number"
                     step="any"
                     min="0"
-                    max={grandTotal}
+                    max={collectTarget}
                     className="form-control font-bold"
                     style={{ fontSize: '1.2rem', padding: '10px 12px' }}
                     value={amountPaid}
@@ -550,9 +557,9 @@ export default function PaymentModal({
               <div className="alert alert-warning m-0 mb-3">
                 <AlertCircle size={20} />
                 <div>
-                  <strong>Credit / Due Sale</strong>
+                  <strong>{emiInfo?.isEmi ? 'EMI Down Payment Due Sale' : 'Credit / Due Sale'}</strong>
                   <p className="m-0 text-xs">
-                    The full amount (<strong>{formatCurrency(grandTotal, currency)}</strong>) will be recorded as pending balance on customer <strong>{customer.name}</strong>'s ledger.
+                    The {emiInfo?.isEmi ? 'down payment' : 'full'} amount (<strong>{formatCurrency(collectTarget, currency)}</strong>) will be recorded as pending balance on customer <strong>{customer.name}</strong>'s ledger.
                   </p>
                 </div>
               </div>
@@ -579,7 +586,7 @@ export default function PaymentModal({
                   onClick={handleFinalSubmit}
                 >
                   <CheckCircle size={20} />
-                  <span>{submitting ? 'Processing Sale...' : `Save Credit Sale (${formatCurrency(grandTotal, currency)})`}</span>
+                  <span>{submitting ? 'Processing Sale...' : `Save Credit Sale (${formatCurrency(collectTarget, currency)})`}</span>
                 </button>
               </div>
             </div>
